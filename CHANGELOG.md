@@ -29,3 +29,4 @@
 - [2026-12-25] dashboard_server.py (new): local web dashboard on 127.0.0.1:8765 (stdlib http.server, read-only, loopback-only guard)
 - [2026-12-25] dashboard_server.py: paper control panel (start/stop bot, live log, deposit/reset, backtest runner, ping, CSV export) — token-protected POSTs, localhost only
 - [2026-12-25] dashboard_server.py: Settings for API keys (saved to .env 0600, shown masked only, clear-keys action) + mode switch paper/testnet/mainnet (mainnet requires confirm word LIVE server-side; live shorts require futures)
+- [2026-12-25] dashboard_server.py: modern app-style UI (sidebar nav, KPI cards with PnL sparkline/win-rate, control+settings grid, trades/log panels, mobile-responsive) — same routes/guards
