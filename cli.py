@@ -580,6 +580,12 @@ if __name__ == "__main__":
     if mode == "live" and not (api_key and secret):
         print("[ERROR] Live mode requires BINANCE_API_KEY and BINANCE_SECRET in .env.", file=sys.stderr)
         sys.exit(1)
+    if mode == "live" and not config.BINANCE_TESTNET and os.environ.get("BINANCE_LIVE_CONFIRM") != "1":
+        print("[ERROR] Refusing MAINNET live trading: set BINANCE_LIVE_CONFIRM=1 only when you intend real orders.", file=sys.stderr)
+        print("[TIP] Rehearse first with BINANCE_TESTNET=1 (fake funds, testnet.binance.vision keys).", file=sys.stderr)
+        sys.exit(1)
+    if mode == "live" and config.BINANCE_TESTNET:
+        print("[INFO] BINANCE_TESTNET=1 — orders go to testnet (fake funds).")
     if not all([symbol, interval, mode]):
         print("[ERROR] Missing arguments.", file=sys.stderr)
         sys.exit(1)
