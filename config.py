@@ -14,6 +14,7 @@ SYMBOL = "BTCUSDT"
 INTERVAL = "15m"
 
 RSI_OVERSOLD = 30              # Tuned 2026-12-25: 40 lost on every large backtest; 30 = fewer, less-bad trades (still negative expectancy, see below)
+ALLOW_SHORT = False              # Paper-mode EMA-cross-down shorts (live futures short routing not yet wired; spot live refuses shorts)
 ENTRY_MODE = "rsi"               # "rsi" (default) or "ai" (trained model in backtest.py/cli.py AI-first path)
 ENTRY_CONFIRM_RSI_CROSS = True   # Adopted 2026-12-25: cut losses on 3/3 large backtests (vs same-candle RSI<30 entries)
 RSI_OVERBOUGHT = 78
