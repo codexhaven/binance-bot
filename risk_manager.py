@@ -9,9 +9,10 @@ from typing import Dict, Any, Optional
 
 # Ensure the project root is on the import path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config
 from api_client import curl_get, curl_post
 
-def calc_position_size(balance: float, price: float, risk_pct: float, step_size: float, min_notional: float) -> float:
+def calc_position_size(balance: float, price: float, risk_pct: float, step_size: float, min_notional: float, stop_loss_pct: float = None) -> float:
     """
     Calculates the optimal position size based on account balance and risk percentage.
     Ensures the size adheres to the exchange's step size and minimum notional requirements.
@@ -37,8 +38,12 @@ def calc_position_size(balance: float, price: float, risk_pct: float, step_size:
     if min_notional < 0:
         min_notional = 0.0
 
-    # Calculate raw size based on risk
-    raw_size = (balance * risk_pct) / price
+    # Calculate raw size based on risk: risk $ divided by loss per unit if
+    # stopped out. Without stop_loss_pct (legacy), size by notional fraction.
+    if stop_loss_pct and stop_loss_pct > 0:
+        raw_size = (balance * risk_pct) / (price * stop_loss_pct)
+    else:
+        raw_size = (balance * risk_pct) / price
     
     # Handle step_size precision
     if step_size < 1:
@@ -49,13 +54,16 @@ def calc_position_size(balance: float, price: float, risk_pct: float, step_size:
     # Floor to the nearest step size to avoid "precision" errors
     size = math.floor(raw_size * (10**precision)) / (10**precision)
     
-    # Ensure the order meets the minimum notional requirement
+    # Never spend more than the balance (spot has no margin here)
+    if balance > 0 and price > 0:
+        max_qty = math.floor((balance / price) * (10**precision)) / (10**precision)
+        size = min(size, max_qty)
+
+    # Below minimum notional: skip the trade instead of sizing up past
+    # the intended risk/balance just to satisfy the exchange minimum.
     if size * price < min_notional:
-        # Calculate minimum quantity needed to meet notional
-        min_qty = min_notional / price
-        # Ceil to the nearest step size
-        size = math.ceil(min_qty * (10**precision)) / (10**precision)
-        
+        return 0.0
+
     return size
 
 def fetch_mark_price(symbol: str, api_key: str, secret: str) -> float:
@@ -73,12 +81,12 @@ def fetch_mark_price(symbol: str, api_key: str, secret: str) -> float:
     if not symbol or not isinstance(symbol, str):
         return 0.0
         
-    url = "https://fapi.binance.com/fapi/v1/premiumIndex"
+    url = f"{config.FUTURES_BASE_URL}/fapi/v1/premiumIndex"
     timestamp = int(time.time() * 1000)
     
     # Mark price endpoint is public, but we use the client wrapper for consistency
     # Note: curl_get handles the signature if required, though premiumIndex is public
-    response_str = curl_get(url, api_key, secret, f"symbol={symbol}", timestamp)
+    response_str = curl_get(url, api_key, secret, {"symbol": symbol}, timestamp)
     
     try:
         data = json.loads(response_str)
@@ -102,10 +110,10 @@ def convert_dust(asset: str, api_key: str, secret: str) -> str:
     if not asset or not isinstance(asset, str):
         return '{"error": "Invalid asset"}'
         
-    url = "https://api.binance.com/sapi/v1/asset/assetDustTransfer"
+    url = f"{config.SPOT_BASE_URL}/sapi/v1/asset/assetDustTransfer"
     timestamp = int(time.time() * 1000)
-    payload = f"asset={asset}"
-    
+    payload = {"asset": asset}
+
     return curl_post(url, api_key, secret, payload, timestamp)
 
 def calculate_sl_tp(entry_price: float, side: str, sl_pct: float, tp_pct: float) -> Dict[str, float]:
