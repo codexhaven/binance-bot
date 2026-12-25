@@ -25,7 +25,7 @@ from indicator import calc_rsi, calc_macd
 from risk_manager import calc_position_size, calculate_sl_tp
 from order_engine import place_market_order
 from paper_trader import simulate_market_fill, apply_fees
-from trade_logger import init_db, log_trade, get_last_trade
+from trade_logger import init_db, log_trade, get_last_trade, DB_PATH as TRADE_DB_PATH
 from api_client import curl_get
 from ai_predictor import AIPredictor, extract_features as ai_extract_features
 
@@ -118,7 +118,7 @@ class Position:
 def fetch_real_balance(api_key: str, secret: str, asset: str = "USDT") -> float:
     try:
         params = {"recvWindow": "5000"}
-        url = "https://api.binance.com/api/v3/account"
+        url = f"{config.SPOT_BASE_URL}/api/v3/account"
         resp_str = curl_get(url, api_key, secret, params)
         data = json.loads(resp_str)
         if isinstance(data, dict) and data.get("code"):
@@ -134,7 +134,7 @@ def fetch_real_balance(api_key: str, secret: str, asset: str = "USDT") -> float:
 
 
 def fetch_recent_closes(symbol: str, interval: str, count: int = 200) -> List[float]:
-    url = f"https://api.binance.com/api/v3/klines?symbol={symbol.upper()}&interval={interval}&limit={count}"
+    url = f"{config.SPOT_BASE_URL}/api/v3/klines?symbol={symbol.upper()}&interval={interval}&limit={count}"
     try:
         raw = subprocess.run(["curl", "-s", url], capture_output=True, text=True, timeout=15).stdout
         data = json.loads(raw)
@@ -148,7 +148,7 @@ def fetch_recent_closes(symbol: str, interval: str, count: int = 200) -> List[fl
 
 def fetch_recent_candles(symbol: str, interval: str, count: int = 250) -> List[Dict]:
     """Fetch full OHLCV candle history for AI feature extraction."""
-    url = f"https://api.binance.com/api/v3/klines?symbol={symbol.upper()}&interval={interval}&limit={count}"
+    url = f"{config.SPOT_BASE_URL}/api/v3/klines?symbol={symbol.upper()}&interval={interval}&limit={count}"
     try:
         raw = subprocess.run(["curl", "-s", url], capture_output=True, text=True, timeout=15).stdout
         data = json.loads(raw)
@@ -345,7 +345,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
     position = Position()
     # Load open position from DB if exists
     try:
-        conn = sqlite3.connect(config.DB_PATH)
+        conn = sqlite3.connect(TRADE_DB_PATH)
         row = conn.execute("SELECT symbol, qty, entry_price, stop_loss, take_profit FROM positions WHERE symbol=?", (symbol,)).fetchone()
         conn.close()
         if row:
@@ -373,6 +373,8 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
             # Quick test prediction on current data
             _, test_proba = ai.predict(recent_candles)
             print(f"[INFO] AI model ready. Current confidence: {test_proba*100:.1f}% (threshold: {ai.threshold*100:.0f}%)")
+        else:
+            print(f"[INFO] No AI model for {symbol} — using RSI + trend fallback signal")
     else:
         print("[WARN] No candle data; waiting for websocket...")
         recent_candles = []
@@ -400,7 +402,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
             
             # Fetch live price for exit checking
             try:
-                ticker_url = f"https://api.binance.com/api/v3/ticker/price?symbol={symbol}"
+                ticker_url = f"{config.SPOT_BASE_URL}/api/v3/ticker/price?symbol={symbol}"
                 import urllib.request
                 with urllib.request.urlopen(ticker_url, timeout=5) as resp:
                     import json
@@ -425,7 +427,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                         pnl_pct = ((result["price"] - position.entry_price) / position.entry_price) * 100
                         print(f"  Realized PnL: {pnl:+.2f} USDT ({pnl_pct:+.2f}%)")
                         try:
-                            conn = sqlite3.connect(config.DB_PATH)
+                            conn = sqlite3.connect(TRADE_DB_PATH)
                             conn.execute("UPDATE trades SET realized_pnl=? WHERE order_id=? AND side='SELL'", (pnl, result["order_id"]))
                             conn.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
                             conn.commit(); conn.close()
@@ -492,7 +494,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                     pnl_pct = ((result["price"] - position.entry_price) / position.entry_price) * 100
                     print(f"  Realized PnL: {pnl:+.2f} USDT ({pnl_pct:+.2f}%)")
                     try:
-                        conn = sqlite3.connect(config.DB_PATH)
+                        conn = sqlite3.connect(TRADE_DB_PATH)
                         conn.execute("UPDATE trades SET realized_pnl=? WHERE order_id=? AND side='SELL'",
                                      (pnl, result["order_id"]))
                         conn.commit()
@@ -502,7 +504,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                     position.close()
                     last_trade_ts = int(time.time())
                     try:
-                        conn = sqlite3.connect(config.DB_PATH)
+                        conn = sqlite3.connect(TRADE_DB_PATH)
                         conn.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
                         conn.commit(); conn.close()
                     except Exception:
@@ -516,20 +518,31 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
             if now_ts - last_trade_ts < config.COOLDOWN_SECONDS:
                 continue
             signal, ai_proba = evaluate_signal_ai(recent_candles, symbol)
+            reason = "AI SIGNAL"
             if signal != "BUY":
-                continue
-            
+                # No trained AI model loaded: fall back to the documented
+                # RSI + trend strategy (same signal as backtest.py)
+                if get_ai_predictor(symbol).trees:
+                    continue
+                if rsi >= config.RSI_OVERSOLD:
+                    continue
+                signal = "BUY"
+                reason = "RSI SIGNAL (no AI model)"
+
             # ENFORCE TREND FILTER: No buying in downtrends!
             if config.USE_TREND_FILTER and not uptrend:
-                print(f"\n[SKIP] AI Signal ({ai_proba*100:.1f}%) but SMA50 trending DOWN. Skipping.")
+                print(f"\n[SKIP] {reason} ({ai_proba*100:.1f}%) but SMA50 trending DOWN. Skipping.")
                 continue
-                
-            print(f"\n[SIGNAL] AI BUY signal detected! Confidence={ai_proba*100:.1f}% | Trend: UP")
-            qty = calc_position_size(balance=balance, price=close_price, risk_pct=config.RISK_PER_TRADE, step_size=config.STEP_SIZE, min_notional=config.MIN_NOTIONAL)
+
+            if reason.startswith("AI"):
+                print(f"\n[SIGNAL] AI BUY signal detected! Confidence={ai_proba*100:.1f}% | Trend: UP")
+            else:
+                print(f"\n[SIGNAL] RSI BUY signal detected! RSI={rsi:.1f} | Trend: UP")
+            qty = calc_position_size(balance=balance, price=close_price, risk_pct=config.RISK_PER_TRADE, step_size=config.STEP_SIZE, min_notional=config.MIN_NOTIONAL, stop_loss_pct=config.STOP_LOSS_PCT)
             if qty <= 0:
                 print("[WARN] Quantity too small; skipping.", file=sys.stderr)
                 continue
-            result = execute_trade(symbol, "BUY", qty, close_price, mode, api_key, secret, reason="AI SIGNAL")
+            result = execute_trade(symbol, "BUY", qty, close_price, mode, api_key, secret, reason=reason)
             if result:
                 position.open(result["price"], result["qty"], side="LONG")
                 last_trade_ts = int(time.time())
@@ -538,7 +551,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                     print(f"  Trailing stop active: {config.TRAILING_STOP_PCT*100:.1f}% from peak")
                 # Persist position to DB
                 try:
-                    conn = sqlite3.connect(config.DB_PATH)
+                    conn = sqlite3.connect(TRADE_DB_PATH)
                     conn.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
                     conn.execute("INSERT INTO positions (symbol, qty, entry_price, stop_loss, take_profit, opened_at) VALUES (?,?,?,?,?,?)",
                                  (symbol, position.qty, position.entry_price, position.stop_loss, position.take_profit, int(time.time()*1000)))
@@ -550,18 +563,25 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
 
 if __name__ == "__main__":
     if len(sys.argv) < 4:
-        print("Usage: python3 cli.py <symbol> <interval> <mode> [api_key] [secret]")
+        print("Usage: python3 cli.py <symbol> <interval> <mode>")
         print("  symbol   - e.g. BTCUSDT")
         print("  interval - e.g. 1m, 5m, 15m, 1h")
         print("  mode     - paper or live")
-        print("  Keys loaded from .env if not passed as args")
+        print("  Keys are loaded from .env / environment only (never CLI args,")
+        print("  which leak into shell history and the process list).")
         print("\nEdit config.py to adjust strategy, risk, stops, etc.")
         sys.exit(1)
+    if len(sys.argv) > 4:
+        print("[ERROR] Extra arguments are not accepted; put keys in .env, not on the command line.", file=sys.stderr)
+        sys.exit(1)
     _, symbol, interval, mode = sys.argv[:4]
-    api_key = sys.argv[4] if len(sys.argv) > 4 else os.environ.get("BINANCE_API_KEY", "")
-    secret = sys.argv[5] if len(sys.argv) > 5 else os.environ.get("BINANCE_SECRET", "")
-    if not all([symbol, interval, mode, api_key, secret]):
-        print("[ERROR] Missing arguments or .env keys.", file=sys.stderr)
+    api_key = os.environ.get("BINANCE_API_KEY", "")
+    secret = os.environ.get("BINANCE_SECRET") or os.environ.get("BINANCE_API_SECRET", "")
+    if mode == "live" and not (api_key and secret):
+        print("[ERROR] Live mode requires BINANCE_API_KEY and BINANCE_SECRET in .env.", file=sys.stderr)
+        sys.exit(1)
+    if not all([symbol, interval, mode]):
+        print("[ERROR] Missing arguments.", file=sys.stderr)
         sys.exit(1)
     if mode not in ("paper", "live"):
         print("Mode must be 'paper' or 'live'", file=sys.stderr)
