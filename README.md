@@ -112,7 +112,7 @@ Command	Description
 python3 backtest.py SYMBOL INTERVAL NUM_CANDLES	Run a backtest on historical data (e.g., BTCUSDT 15m 1000).	
 python3 cli.py SYMBOL INTERVAL MODE	Start the live/paper trading bot.	
 python3 dashboard.py	View trade history, P&L, and export CSV.
-python3 dashboard_server.py	Web app dashboard at http://127.0.0.1:8765 (tabbed views: Overview/Trade/Backtest/Account/Trades/Log/Settings; manual paper+testnet trade ticket; read-only real spot/futures balance (mainnet/testnet selectable) + USDT deposit address via saved keys; localhost only, token-protected; Settings saves API keys to .env 0600 masked in UI; mainnet requires typing LIVE)	
+python3 dashboard_server.py	Web app dashboard at http://127.0.0.1:8765 (tabbed views: Overview/Trade/Backtest/Account/Trades/Log/Settings; sidebar Paper/Testnet/Mainnet environment switch drives balances, chart source, manual trades & bot start (persisted across refreshes/restarts); manual paper+testnet trade ticket; read-only real spot/futures balance (mainnet/testnet selectable) + USDT deposit address via saved keys; localhost only, token-protected; Settings saves API keys to .env 0600 masked in UI; mainnet requires typing LIVE)	
 python3 trade_logger.py export <path>	Export all logged trades to a CSV file at <path>.	
 python3 risk_manager.py dust <ASSET>	Convert dust for <ASSET> to BNB (live mode only).	
 python3 api_client.py ping	Simple health‑check that calls Binance /api/v3/ping.	
