@@ -7,3 +7,4 @@ trades_export.csv
 .env
 bot.log
 bot.pid
+dashboard_state.json
