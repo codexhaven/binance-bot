@@ -10,6 +10,7 @@ PROJECT_ROOT = os.path.abspath(os.path.dirname(__file__))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+import config
 from api_client import curl_post, curl_get, _sign, _run_curl
 
 def _format_quantity(quantity: float, step_size: float) -> str:
@@ -87,7 +88,7 @@ def place_market_order(symbol: str, side: str, quantity: float,
         qty_str = _format_quantity(quantity, step_size)
         payload = f"symbol={symbol}&side={side.upper()}&type=MARKET&quantity={qty_str}"
         timestamp = int(time.time() * 1000)
-        url = "https://api.binance.com/api/v3/order"
+        url = f"{config.SPOT_BASE_URL}/api/v3/order"
         response = curl_post(url, api_key, secret, payload, timestamp)
         return json.loads(response)
     except (json.JSONDecodeError, ValueError, RuntimeError) as e:
@@ -124,7 +125,7 @@ def place_limit_order(symbol: str, side: str, quantity: float, price: float,
             f"&quantity={qty_str}&price={price_str}"
         )
         timestamp = int(time.time() * 1000)
-        url = "https://api.binance.com/api/v3/order"
+        url = f"{config.SPOT_BASE_URL}/api/v3/order"
         response = curl_post(url, api_key, secret, payload, timestamp)
         return json.loads(response)
     except (json.JSONDecodeError, ValueError, RuntimeError) as e:
@@ -174,7 +175,7 @@ def place_oco_order(symbol: str, side: str, quantity: float,
             f"&stopLimitTimeInForce={stop_limit_time_in_force}"
         )
         timestamp = int(time.time() * 1000)
-        url = "https://api.binance.com/api/v3/order/oco"
+        url = f"{config.SPOT_BASE_URL}/api/v3/order/oco"
         response = curl_post(url, api_key, secret, payload, timestamp)
         return json.loads(response)
     except (json.JSONDecodeError, ValueError, RuntimeError) as e:
@@ -184,7 +185,8 @@ def place_oco_order(symbol: str, side: str, quantity: float,
 def place_stop_market_futures(symbol: str, side: str, quantity: float,
                               stop_price: float,
                               api_key: str, secret: str,
-                              step_size: float = 0.000001) -> Dict[str, Any]:
+                              step_size: float = 0.000001,
+                               tick_size: float = 0.01) -> Dict[str, Any]:
     """
     Place a STOP_MARKET order on Binance Futures.
 
@@ -202,13 +204,13 @@ def place_stop_market_futures(symbol: str, side: str, quantity: float,
     """
     try:
         qty_str = _format_quantity(quantity, step_size)
-        stop_price_str = f"{stop_price:.8f}"
+        stop_price_str = _format_price(stop_price, tick_size)
         payload = (
             f"symbol={symbol}&side={side.upper()}&type=STOP_MARKET"
             f"&quantity={qty_str}&stopPrice={stop_price_str}"
         )
         timestamp = int(time.time() * 1000)
-        url = "https://fapi.binance.com/fapi/v1/order"
+        url = f"{config.FUTURES_BASE_URL}/fapi/v1/order"
         response = curl_post(url, api_key, secret, payload, timestamp)
         return json.loads(response)
     except (json.JSONDecodeError, ValueError, RuntimeError) as e:
@@ -228,8 +230,8 @@ def get_exchange_info(api_key: str, secret: str) -> Dict[str, Any]:
     """
     try:
         timestamp = int(time.time() * 1000)
-        url = "https://api.binance.com/api/v3/exchangeInfo"
-        response = curl_get(url, api_key, secret, timestamp)
+        url = f"{config.SPOT_BASE_URL}/api/v3/exchangeInfo"
+        response = curl_get(url, api_key, secret, {})
         return json.loads(response)
     except (json.JSONDecodeError, RuntimeError) as e:
         return {"error": f"Failed to fetch exchange info: {str(e)}"}
@@ -266,7 +268,7 @@ if __name__ == "__main__":
 
     mode = sys.argv[5].lower()
     api_key = os.getenv("BINANCE_API_KEY")
-    secret = os.getenv("BINANCE_API_SECRET")
+    secret = os.getenv("BINANCE_API_SECRET") or os.getenv("BINANCE_SECRET")
     if not api_key or not secret:
         print("Set BINANCE_API_KEY and BINANCE_API_SECRET environment variables.")
         sys.exit(1)
