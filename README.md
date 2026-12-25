@@ -82,7 +82,13 @@ interval – Kline interval (1m, 5m, 15m, 1h, …).
 mode – paper for simulated trading or live for real orders.
 Example:
 python3 cli.py BTCUSDT 15m paper
-The bot will:
+Paper mode uses a persistent **fake-money practice account** (starting at
+`PAPER_BALANCE`, stored in `trades.db`): it survives restarts, so your practice
+results accumulate. Manage it anytime with:
+    python3 paper_account.py status          # show fake balance
+    python3 paper_account.py deposit 500     # add fake funds
+    python3 paper_account.py reset           # back to the starting fake balance
+No API keys are needed to practice. The bot will:
 Fetch recent candle history via REST to seed indicators.
 Open a WebSocket to receive live candle closes.
 Maintain a rolling list of closing prices.
