@@ -61,7 +61,7 @@ All strategy and risk parameters are centralized in config.py. Edit this file to
 # config.py – default values, edit as needed
 # Strategy
 INTERVAL = "15m"
-RSI_OVERSOLD = 40
+RSI_OVERSOLD = 30
 RSI_OVERBOUGHT = 78
 USE_TREND_FILTER = True
 TREND_SMA_PERIOD = 50
@@ -69,7 +69,7 @@ TREND_SMA_PERIOD = 50
 RISK_PER_TRADE = 0.02          # 2% of balance per trade
 STOP_LOSS_PCT = 0.012          # 1.2% stop loss
 TAKE_PROFIT_PCT = 0.020        # 2.0% take profit
-TRAILING_STOP_PCT = 0.0150     # 1.5% trailing stop
+TRAILING_STOP_PCT = 0.030      # 3.0% trailing stop
 Running the Bot
 1. Backtest First
 Always test your strategy on historical data before running live:
@@ -87,7 +87,7 @@ Fetch recent candle history via REST to seed indicators.
 Open a WebSocket to receive live candle closes.
 Maintain a rolling list of closing prices.
 Compute RSI (14‑period), MACD (12‑26‑9), and SMA50 on each new close.
-Entry: AI model signal if a trained model (`<symbol>_model.pkl`) is present, otherwise RSI < 40 AND SMA50 rising → BUY.
+Entry: AI model signal if a trained model (`<symbol>_model.pkl`) is present, otherwise RSI < 30 AND SMA50 rising → BUY.
 Exit: If Stop‑Loss hit OR Take‑Profit hit OR RSI > 70 OR Trailing Stop hit → SELL.
 In paper mode, simulate fills using the current order‑book depth snapshot.
 Log every trade to trades.db and print a concise summary to stdout.
