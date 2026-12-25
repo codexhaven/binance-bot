@@ -37,3 +37,4 @@
 - [2026-12-25] api_client.py: signed requests default recvWindow=60000 (clock-skew tolerance)
 - [2026-12-25] dashboard_server.py: account-balance network selector (mainnet/testnet) with -1022 hint; manual trades appended to bot.log so the Log view shows them
 - [2026-12-25] cli.py: bot adopts manual/external positions placed via the dashboard while running (checked on heartbeat and candle close, on top of startup restore)
+- [2026-12-25] dashboard_server.py: global Paper/Testnet/Mainnet environment switcher (sidebar, persisted in dashboard_state.json) driving overview balances (fake vs real read-only), chart klines source, manual-trade mode and bot start mode; stats filtered by env (paper vs live trades in DB)
