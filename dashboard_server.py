@@ -36,6 +36,7 @@ if PROJECT_ROOT not in sys.path:
 import config
 import paper_account
 from trade_logger import DB_PATH, export_csv, init_db, log_trade
+from api_client import curl_get
 from order_engine import place_market_order, place_market_futures_order, _format_quantity
 from paper_trader import simulate_market_fill
 from risk_manager import calculate_sl_tp
@@ -530,6 +531,62 @@ def _manual_trade(symbol, side, amount, mode, use_futures):
     return f"TESTNET {side} filled: {qty} {symbol} @ {avg:.2f} (order {oid}, fake funds)"
 
 
+
+ACCOUNT_CACHE = {"html": "", "at": ""}
+
+
+def _fetch_account_html(use_futures):
+    """Read-only Binance account snapshot via saved API keys. Never places orders."""
+    if not _keys_configured():
+        return "<p class='neg'>No API keys saved — add them in Settings first.</p>"
+    v = _env_values()
+    key = v.get("BINANCE_API_KEY", "")
+    sec = v.get("BINANCE_SECRET") or v.get("BINANCE_API_SECRET", "")
+    try:
+        if use_futures:
+            raw = curl_get(f"{config.FUTURES_BASE_URL}/fapi/v2/account", key, sec, {"recvWindow": "5000"})
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("code"):
+                return f"<p class='neg'>Binance error {data.get('code')}: {html.escape(str(data.get('msg', '')))}</p>"
+            lines = [f"Available: {data.get('availableBalance')} USDT",
+                     f"Wallet: {data.get('totalWalletBalance')} USDT",
+                     f"Unrealized PnL: {data.get('totalUnrealizedProfit')} USDT"]
+            for a in data.get("assets", []):
+                wb = float(a.get("walletBalance") or 0)
+                if wb > 0:
+                    lines.append(f"{a.get('asset')}: wallet={wb} unrealized={a.get('unrealizedProfit')}")
+            head = "Futures account (read-only):"
+            addr = ""
+        else:
+            raw = curl_get(f"{config.SPOT_BASE_URL}/api/v3/account", key, sec, {"recvWindow": "5000"})
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("code"):
+                return f"<p class='neg'>Binance error {data.get('code')}: {html.escape(str(data.get('msg', '')))}</p>"
+            lines = []
+            for b in data.get("balances", []):
+                free = float(b.get("free") or 0); locked = float(b.get("locked") or 0)
+                if free > 0 or locked > 0:
+                    lines.append(f"{b.get('asset')}: free={free} locked={locked}")
+            if not lines:
+                lines = ["(no nonzero balances)"]
+            head = "Spot account balances (read-only):"
+            addr = ""
+            try:
+                araw = curl_get(f"{config.SPOT_BASE_URL}/sapi/v1/capital/deposit/address",
+                                key, sec, {"asset": "USDT", "network": "TRX"})
+                ad = json.loads(araw)
+                if isinstance(ad, dict):
+                    addr = ad.get("address", "") or ""
+            except Exception:
+                addr = ""
+        body = f"<p><b>{html.escape(head)}</b></p><pre>" + "\n".join(html.escape(l) for l in lines) + "</pre>"
+        if addr:
+            body += f"<p>USDT deposit address (TRX network): <code>{html.escape(addr)}</code></p>"
+        return body
+    except Exception as e:
+        return f"<p class='neg'>balance fetch failed: {html.escape(str(e))}</p>"
+
+
 def render_page() -> bytes:
     state = _load_state()
     pref_symbol = state.get("symbol", "BTCUSDT")
@@ -594,6 +651,8 @@ def render_page() -> bytes:
                    f"{html.escape(str(state.get('mode', 'paper')))}"
                    + (" · shorts on" if state.get("allow_short") else "")
                    + (" · futures on" if state.get("use_futures") else ""))
+    account_html = ACCOUNT_CACHE["html"] or "<p class='note'>No balance fetched yet — save API keys in Settings, then click Show real balance.</p>"
+    account_at_html = f"<span class='note'>last fetched {ACCOUNT_CACHE['at']}</span>" if ACCOUNT_CACHE["at"] else ""
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -606,6 +665,7 @@ def render_page() -> bytes:
       <a href="#overview" data-view="overview">📊 Overview</a>
       <a href="#trade" data-view="trade">🎛️ Trade</a>
       <a href="#backtest" data-view="backtest">🧪 Backtest</a>
+      <a href="#account" data-view="account">💼 Account</a>
       <a href="#trades" data-view="trades">📑 Trades</a>
       <a href="#log" data-view="log">📋 Log</a>
       <a href="#settings" data-view="settings">🔐 Settings</a>
@@ -695,6 +755,23 @@ def render_page() -> bytes:
       </div>
     </section>
 
+    <section class="view" id="view-account">
+      <div class="panel">
+        <h2>💼 Real account balance (read-only)</h2>
+        <p class="note">This reads your actual Binance balance with your saved API keys — it cannot place orders or move funds. Deposits happen at Binance itself (app/website: Wallet → Deposit, or P2P/card/bank); the USDT TRX deposit address below is fetched read-only to copy into your sending wallet/exchange.</p>
+        <form class="inline" method="post" action="/control/account-balance">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <select name="account_type">
+            <option value="spot" selected>Spot account</option>
+            <option value="futures">Futures account</option>
+          </select>
+          <button type="submit" class="grey">Show real balance</button>
+        </form>
+        {account_at_html}
+        {account_html}
+      </div>
+    </section>
+
     <section class="view" id="view-backtest">
       <div class="panel">
         <h2>🧪 Backtest</h2>
@@ -752,8 +829,8 @@ def render_page() -> bytes:
 </div>
 <script>
 (function() {{
-  const views = ['overview', 'trade', 'backtest', 'trades', 'log', 'settings'];
-  const titles = {{overview: 'Overview', trade: 'Trade', backtest: 'Backtest', trades: 'Trades', log: 'Log', settings: 'Settings'}};
+  const views = ['overview', 'trade', 'backtest', 'account', 'trades', 'log', 'settings'];
+  const titles = {{overview: 'Overview', trade: 'Trade', backtest: 'Backtest', account: 'Account', trades: 'Trades', log: 'Log', settings: 'Settings'}};
   function show(v) {{
     if (!views.includes(v)) v = 'overview';
     views.forEach(x => document.getElementById('view-' + x).classList.toggle('active', x === v));
@@ -874,6 +951,10 @@ class Handler(BaseHTTPRequestHandler):
                     _amt = 0
                 FLASH = _manual_trade(one("symbol", "BTCUSDT").upper(), one("side", "BUY").upper(),
                                       _amt, one("mode", "paper"), one("use_futures") == "on")
+            elif path == "/control/account-balance":
+                ACCOUNT_CACHE["html"] = _fetch_account_html(one("account_type") == "futures")
+                ACCOUNT_CACHE["at"] = time.strftime("%H:%M:%S")
+                FLASH = f"real balance refreshed at {ACCOUNT_CACHE['at']} (read-only — no orders placed)"
             elif path == "/control/prefs":
                 upd = {}
                 if one("symbol"):
