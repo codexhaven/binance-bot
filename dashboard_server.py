@@ -224,7 +224,7 @@ def ping_binance():
 
 # ---------------------------------------------------------------- page data
 def _load_stats():
-    stats = {"trades": 0, "buys": 0, "sells": 0, "fees": 0.0, "pnl": 0.0, "rows": []}
+    stats = {"trades": 0, "buys": 0, "sells": 0, "fees": 0.0, "pnl": 0.0, "wins": 0, "equity": [], "rows": []}
     try:
         conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
@@ -241,6 +241,11 @@ def _load_stats():
     stats["sells"] = sum(1 for r in rows if r["side"] == "SELL")
     stats["fees"] = sum(r["fee"] or 0 for r in rows)
     stats["pnl"] = sum(r["realized_pnl"] or 0 for r in rows)
+    stats["wins"] = sum(1 for r in rows if (r["realized_pnl"] or 0) > 0)
+    _cum = 0.0; _eq = []
+    for r in reversed(rows):
+        _cum += r["realized_pnl"] or 0; _eq.append(_cum)
+    stats["equity"] = _eq
     return stats
 
 
@@ -253,6 +258,66 @@ def _bot_log_tail(n=60):
         return "(no bot log yet)"
 
 
+def _sparkline(points):
+    if not points or len(points) < 2:
+        return "<div class='note'>no data yet</div>"
+    lo, hi = min(points), max(points)
+    rng = (hi - lo) or 1
+    coords = " ".join(
+        f"{i * 100 / (len(points) - 1):.1f},{28 - ((v - lo) / rng * 26):.1f}"
+        for i, v in enumerate(points))
+    return (f"<svg class='spark' viewBox='0 0 100 30' preserveAspectRatio='none'>"
+            f"<polyline points='{coords}' fill='none' stroke='#22c55e' stroke-width='2'/></svg>")
+
+
+CSS = """
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+       background: #0b0f17; color: #e6edf3; }
+.app { display: flex; min-height: 100vh; }
+.side { width: 220px; flex: 0 0 220px; background: #0d1320; border-right: 1px solid #1c2536;
+        padding: 18px 14px; display: flex; flex-direction: column; gap: 6px; position: sticky; top: 0; height: 100vh; }
+.brand { font-size: 18px; font-weight: 700; padding: 6px 8px 16px; }
+.side nav a { display: block; color: #9fb0c3; text-decoration: none; padding: 10px 12px; border-radius: 10px; font-size: 14px; }
+.side nav a:hover { background: #16202f; color: #fff; }
+.sidefoot { margin-top: auto; background: #121a29; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; font-size: 13px; }
+main { flex: 1; min-width: 0; padding: 20px 22px 40px; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.topbar h1 { font-size: 22px; margin: 0; }
+.pill { border-radius: 999px; padding: 6px 14px; font-size: 13px; border: 1px solid #1e293b; background: #121a29; }
+.pill.on { color: #4ade80; border-color: #166534; } .pill.off { color: #9fb0c3; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin: 18px 0; }
+.card { background: #111827; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; }
+.card .label { color: #8b9bb4; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }
+.card .value { font-size: 24px; font-weight: 700; margin-top: 6px; }
+.card .sub { color: #8b9bb4; font-size: 12px; margin-top: 4px; }
+.spark { width: 100%; height: 36px; margin-top: 8px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.panel { background: #111827; border: 1px solid #1e293b; border-radius: 14px; padding: 18px; margin: 14px 0; }
+.panel h2 { font-size: 15px; margin: 0 0 12px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { border-bottom: 1px solid #1e293b; padding: 8px; text-align: left; }
+thead th { position: sticky; top: 0; background: #111827; color: #8b9bb4; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.pos { color: #4ade80; } .neg { color: #f87171; }
+.empty { color: #8b9bb4; text-align: center; padding: 22px; }
+.note { color: #8b9bb4; font-size: 13px; }
+button { background: #16a34a; color: #fff; border: 0; border-radius: 9px; padding: 9px 14px; font-size: 14px; cursor: pointer; }
+button.stop { background: #b91c1c; } button.grey { background: #334155; }
+input, select { background: #0b1220; color: #e6edf3; border: 1px solid #263449; border-radius: 8px; padding: 8px; }
+form.inline { display: inline-block; margin: 4px 8px 4px 0; }
+pre { background: #070a0f; border: 1px solid #1e293b; border-radius: 10px; padding: 12px; overflow: auto; font-size: 12px; max-height: 300px; }
+.flash { background: #10251a; border: 1px solid #166534; border-radius: 10px; padding: 12px 16px; margin: 14px 0; }
+@media (max-width: 760px) {
+  .app { flex-direction: column; }
+  .side { width: auto; flex: none; height: auto; position: static; flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .side nav { display: flex; flex-wrap: wrap; }
+  .sidefoot { margin: 8px 0 0; }
+  main { padding: 14px 12px 32px; }
+}
+"""
+
+
 def render_page() -> bytes:
     s = _load_stats()
     fake_balance = paper_account.get_balance()
@@ -260,8 +325,12 @@ def render_page() -> bytes:
     pid = bot_pid()
     if pid:
         status = f"🟢 running pid={pid} {BOT['symbol'] or ''} {BOT['interval'] or ''}".strip()
+        pill_cls = "on"
     else:
         status = "⚪ stopped"
+        pill_cls = "off"
+    win_rate = (s["wins"] / s["trades"] * 100) if s.get("trades") else 0.0
+    spark = _sparkline(s.get("equity") or [])
     if s["rows"]:
         body_rows = ""
         for r in s["rows"]:
@@ -276,125 +345,131 @@ def render_page() -> bytes:
                 f"<td>{html.escape(str(r['order_id']))}</td></tr>"
             )
     else:
-        body_rows = "<tr><td colspan='9' class='empty'>No trades recorded yet — start the paper bot below and trades will appear here.</td></tr>"
+        body_rows = "<tr><td colspan='9' class='empty'>No trades recorded yet — start the paper bot and trades will appear here.</td></tr>"
     interval_opts = "".join(
         f"<option value='{i}'{' selected' if i == '1h' else ''}>{i}</option>" for i in INTERVALS)
     bt_out = ("⏳ running: " + html.escape(BACKTEST_JOB["label"])) if BACKTEST_JOB["running"] else html.escape(BACKTEST_JOB["output"] or "(no backtest run yet)")
+    mode_html = f" · mode: <b>{html.escape(BOT['mode'])}</b>" if BOT.get("mode") else ""
+    flash_html = f'<div class="flash">{html.escape(FLASH)}</div>' if FLASH else ""
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="10">
 <title>Binance Bot Dashboard</title>
-<style>
-  body {{ font-family: system-ui, sans-serif; margin: 16px; background: #0f1115; color: #e6e6e6; }}
-  h1 {{ font-size: 20px; }} h2 {{ font-size: 16px; margin-top: 28px; }}
-  .cards {{ display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }}
-  .card {{ background: #171b22; border: 1px solid #2a2f3a; border-radius: 10px; padding: 12px 16px; min-width: 140px; }}
-  .card b {{ display: block; font-size: 20px; margin-top: 4px; }}
-  table {{ border-collapse: collapse; width: 100%; font-size: 14px; }}
-  th, td {{ border-bottom: 1px solid #2a2f3a; padding: 6px 8px; text-align: left; }}
-  .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
-  .pos {{ color: #3fb68b; }} .neg {{ color: #e5534b; }} .empty {{ color: #9aa3b2; text-align: center; padding: 20px; }}
-  .note {{ color: #9aa3b2; font-size: 13px; }}
-  .panel {{ background: #171b22; border: 1px solid #2a2f3a; border-radius: 10px; padding: 14px 16px; margin: 14px 0; }}
-  button {{ background: #238636; color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; font-size: 14px; cursor: pointer; }}
-  button.stop {{ background: #b62324; }} button.grey {{ background: #3a4152; }}
-  input, select {{ background: #0f1115; color: #e6e6e6; border: 1px solid #2a2f3a; border-radius: 6px; padding: 7px; }}
-  form.inline {{ display: inline-block; margin: 4px 8px 4px 0; }}
-  pre {{ background: #0b0d10; border: 1px solid #2a2f3a; border-radius: 8px; padding: 10px; overflow: auto; font-size: 12px; max-height: 320px; }}
-  .flash {{ background: #1d2b1f; border: 1px solid #2ea043; border-radius: 8px; padding: 10px 14px; margin: 12px 0; }}
-</style></head><body>
-<h1>🤖 Binance Bot Dashboard</h1>
-{'<div class="flash">' + html.escape(FLASH) + '</div>' if FLASH else ''}
-<div class="cards">
-  <div class="card">Practice (fake) balance<b>{fake_html}</b></div>
-  <div class="card">Trades shown<b>{s['trades']} ({s['buys']} buys / {s['sells']} sells)</b></div>
-  <div class="card">Total fees<b>{s['fees']:.4f} USDT</b></div>
-  <div class="card">Realized PnL<b>{s['pnl']:+.2f} USDT</b></div>
+<style>{CSS}</style></head><body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">🤖 Binance Bot</div>
+    <nav>
+      <a href="#overview">📊 Overview</a>
+      <a href="#control">🎛️ Control</a>
+      <a href="#settings">🔐 Settings</a>
+      <a href="#backtest">🧪 Backtest</a>
+      <a href="#trades">📑 Trades</a>
+      <a href="#log">📋 Log</a>
+    </nav>
+    <div class="sidefoot">
+      <div>{html.escape(status)}{mode_html}</div>
+      <div class="note" style="margin-top:6px">Fake balance<br><b style="color:#fff">{fake_html}</b></div>
+    </div>
+  </aside>
+  <main>
+    <div class="topbar"><h1>Overview</h1><span class="pill {pill_cls}">{html.escape(status)}</span></div>
+    {flash_html}
+    <section id="overview" class="cards">
+      <div class="card"><div class="label">Practice (fake) balance</div><div class="value">{fake_html}</div><div class="sub">paper account · persists in trades.db</div></div>
+      <div class="card"><div class="label">Realized PnL</div><div class="value">{s['pnl']:+.2f}</div><div class="sub">USDT · last {s['trades']} trades</div>{spark}</div>
+      <div class="card"><div class="label">Trades</div><div class="value">{s['trades']}</div><div class="sub">{s['buys']} buys / {s['sells']} sells</div></div>
+      <div class="card"><div class="label">Win rate</div><div class="value">{win_rate:.1f}%</div><div class="sub">{s.get('wins', 0)} winning trades</div></div>
+      <div class="card"><div class="label">Total fees</div><div class="value">{s['fees']:.4f}</div><div class="sub">USDT</div></div>
+    </section>
+
+    <div class="grid2">
+      <section id="control" class="panel">
+        <h2>🎛️ Control panel</h2>
+        <form class="inline" method="post" action="/control/start">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <input name="symbol" value="BTCUSDT" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
+          <select name="interval">{interval_opts}</select>
+          <select name="mode">
+            <option value="paper" selected>paper (fake money)</option>
+            <option value="testnet">testnet live (fake funds)</option>
+            <option value="mainnet">⚠️ MAINNET live (real money)</option>
+          </select>
+          <label><input type="checkbox" name="allow_short"> allow shorts</label>
+          <label><input type="checkbox" name="use_futures"> futures</label>
+          <input name="confirm_live" placeholder="type LIVE for mainnet" size="18" autocomplete="off">
+          <button type="submit">▶ Start bot</button>
+        </form>
+        <form class="inline" method="post" action="/control/stop">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <button type="submit" class="stop">⏹ Stop bot</button>
+        </form>
+        <form class="inline" method="post" action="/control/ping">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <button type="submit" class="grey">Ping Binance</button>
+        </form>
+        <a href="/export.csv"><button type="button" class="grey">⬇ Export CSV</button></a>
+        <p class="note">Mainnet also requires the server-side BINANCE_LIVE_CONFIRM guard inside cli.py. Shorts on live require Futures.</p>
+      </section>
+
+      <section id="settings" class="panel">
+        <h2>🔐 Settings — API keys</h2>
+        <p>API key: <b>{html.escape(_masked_key())}</b> · secret: <b>{'configured' if _keys_configured() else 'not set'}</b></p>
+        <p class="note">Saved to <code>.env</code> on this device (0600), shown masked only. Use <b>testnet</b> keys from testnet.binance.vision until you mean real money. Never screenshot the filled form.</p>
+        <form class="inline" method="post" action="/control/settings">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <input name="api_key" placeholder="BINANCE_API_KEY" size="24" autocomplete="off" required>
+          <input name="api_secret" type="password" placeholder="BINANCE_SECRET" size="24" autocomplete="off" required>
+          <button type="submit">Save keys</button>
+        </form>
+        <form class="inline" method="post" action="/control/clear-keys">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <button type="submit" class="stop">Remove keys</button>
+        </form>
+        <h2 style="margin-top:18px">💵 Fake money</h2>
+        <form class="inline" method="post" action="/control/deposit">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <input name="amount" type="number" step="any" min="0" placeholder="500" size="8" required>
+          <button type="submit">Deposit fake USDT</button>
+        </form>
+        <form class="inline" method="post" action="/control/reset">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <button type="submit" class="grey">Reset to starting balance</button>
+        </form>
+        <p class="note">Deposit/reset require the bot stopped.</p>
+      </section>
+    </div>
+
+    <section id="backtest" class="panel">
+      <h2>🧪 Backtest</h2>
+      <form class="inline" method="post" action="/control/backtest">
+        <input type="hidden" name="token" value="{TOKEN}">
+        <input name="symbol" value="BTCUSDT" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
+        <select name="interval">{interval_opts}</select>
+        <input name="count" type="number" value="1000" min="100" max="5000" step="100" style="width:80px">
+        <button type="submit" class="grey">Run backtest</button>
+      </form>
+      <pre>{bt_out}</pre>
+    </section>
+
+    <section id="trades" class="panel">
+      <h2>📑 Trades</h2>
+      <table><thead><tr><th>Time</th><th>Side</th><th>Symbol</th><th style="text-align:right">Qty</th>
+      <th style="text-align:right">Price</th><th style="text-align:right">Fee</th>
+      <th style="text-align:right">PnL</th><th>Mode</th><th>Order ID</th></tr></thead>
+      <tbody>{body_rows}</tbody></table>
+    </section>
+
+    <section id="log" class="panel">
+      <h2>📋 Bot log (tail)</h2>
+      <pre>{html.escape(_bot_log_tail())}</pre>
+      <p class="note">Auto-refreshes every 10s · localhost only · token-protected controls</p>
+    </section>
+  </main>
 </div>
-
-<h2>🔐 Settings — API keys</h2>
-<div class="panel">
-  <p>API key: <b>{html.escape(_masked_key())}</b> &nbsp;·&nbsp; secret: <b>{'configured' if _keys_configured() else 'not set'}</b></p>
-  <p class="note">Keys are saved to <code>.env</code> on this device (permissions 600) and are never shown again — only the masked last-4 above. Use <b>testnet</b> keys from testnet.binance.vision, not mainnet keys, until you mean it.</p>
-  <form class="inline" method="post" action="/control/settings">
-    <input type="hidden" name="token" value="{TOKEN}">
-    <input name="api_key" placeholder="BINANCE_API_KEY" size="24" autocomplete="off" required>
-    <input name="api_secret" type="password" placeholder="BINANCE_SECRET" size="24" autocomplete="off" required>
-    <button type="submit">Save keys</button>
-  </form>
-  <form class="inline" method="post" action="/control/clear-keys">
-    <input type="hidden" name="token" value="{TOKEN}">
-    <button type="submit" class="stop">Remove keys</button>
-  </form>
-</div>
-
-<h2>🎛️ Control panel</h2>
-<div class="panel">
-  <p>Bot: <b>{html.escape(status)}</b>{f" · mode: <b>{html.escape(BOT['mode'])}</b>" if BOT.get('mode') else ''} &nbsp;·&nbsp; <span class="note">mainnet also requires the server-side BINANCE_LIVE_CONFIRM guard inside cli.py</span></p>
-  <form class="inline" method="post" action="/control/start">
-    <input type="hidden" name="token" value="{TOKEN}">
-    <input name="symbol" value="BTCUSDT" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
-    <select name="interval">{interval_opts}</select>
-    <select name="mode">
-      <option value="paper" selected>paper (fake money)</option>
-      <option value="testnet">testnet live (fake funds)</option>
-      <option value="mainnet">⚠️ MAINNET live (real money)</option>
-    </select>
-    <label><input type="checkbox" name="allow_short"> allow shorts</label>
-    <label><input type="checkbox" name="use_futures"> futures</label>
-    <input name="confirm_live" placeholder="type LIVE for mainnet" size="18" autocomplete="off">
-    <button type="submit">▶ Start bot</button>
-  </form>
-  <form class="inline" method="post" action="/control/stop">
-    <input type="hidden" name="token" value="{TOKEN}">
-    <button type="submit" class="stop">⏹ Stop bot</button>
-  </form>
-  <form class="inline" method="post" action="/control/ping">
-    <input type="hidden" name="token" value="{TOKEN}">
-    <button type="submit" class="grey">Ping Binance</button>
-  </form>
-  <a href="/export.csv"><button type="button" class="grey">⬇ Export trades CSV</button></a>
-</div>
-
-<div class="panel">
-  <b>Fake money:</b>
-  <form class="inline" method="post" action="/control/deposit">
-    <input type="hidden" name="token" value="{TOKEN}">
-    <input name="amount" type="number" step="any" min="0" placeholder="500" size="8" required>
-    <button type="submit">Deposit fake USDT</button>
-  </form>
-  <form class="inline" method="post" action="/control/reset">
-    <input type="hidden" name="token" value="{TOKEN}">
-    <button type="submit" class="grey">Reset to starting balance</button>
-  </form>
-  <div class="note">Deposit/reset require the bot to be stopped (a running bot would overwrite the balance).</div>
-</div>
-
-<div class="panel">
-  <b>Backtest</b> ({html.escape(BACKTEST_JOB['label'] or 'not run yet')})
-  <form class="inline" method="post" action="/control/backtest">
-    <input type="hidden" name="token" value="{TOKEN}">
-    <input name="symbol" value="BTCUSDT" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
-    <select name="interval">{interval_opts}</select>
-    <input name="count" type="number" value="1000" min="100" max="5000" step="100" style="width:80px">
-    <button type="submit" class="grey">Run backtest</button>
-  </form>
-  <pre>{bt_out}</pre>
-</div>
-
-<h2>📋 Bot log (tail)</h2>
-<pre>{html.escape(_bot_log_tail())}</pre>
-
-<h2>📊 Trades</h2>
-<table><thead><tr><th>Time</th><th>Side</th><th>Symbol</th><th style="text-align:right">Qty</th>
-<th style="text-align:right">Price</th><th style="text-align:right">Fee</th>
-<th style="text-align:right">PnL</th><th>Mode</th><th>Order ID</th></tr></thead>
-<tbody>{body_rows}</tbody></table>
-<p class="note">Auto-refreshes every 10s · localhost only · token-protected controls</p>
 </body></html>"""
     return page.encode("utf-8")
-
 
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body=b"", ctype="text/html; charset=utf-8", extra=None):
