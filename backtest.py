@@ -35,17 +35,33 @@ def is_uptrend(closes: List[float], period: int, lookback: int) -> bool:
 
 
 def fetch_historical_candles(symbol: str, interval: str, limit: int = 1000) -> List[list]:
-    url = f"https://api.binance.com/api/v3/klines?symbol={symbol.upper()}&interval={interval}&limit={limit}"
-    try:
-        raw = subprocess.run(["curl", "-s", url], capture_output=True, text=True, timeout=30).stdout
-        data = json.loads(raw)
+    """Fetch up to `limit` candles, paginating backwards (Binance caps one
+    response at 1000 candles). Returns candles oldest-first."""
+    collected = []
+    end_time = None
+    while len(collected) < limit:
+        batch = min(1000, limit - len(collected))
+        url = (f"https://api.binance.com/api/v3/klines?symbol={symbol.upper()}"
+               f"&interval={interval}&limit={batch}")
+        if end_time is not None:
+            url += f"&endTime={end_time}"
+        try:
+            raw = subprocess.run(["curl", "-s", "--max-time", "30", url],
+                                   capture_output=True, text=True, timeout=35).stdout
+            data = json.loads(raw)
+        except Exception as e:
+            print(f"[ERROR] Fetch failed: {e}")
+            return []
         if isinstance(data, dict) and data.get("code"):
             print(f"[ERROR] {data.get('msg')}")
             return []
-        return data
-    except Exception as e:
-        print(f"[ERROR] Fetch failed: {e}")
-        return []
+        if not data:
+            break
+        collected = data + collected
+        if len(data) < batch:
+            break
+        end_time = int(data[0][0]) - 1
+    return collected[-limit:]
 
 
 def backtest(symbol: str, interval: str, num_candles: int):
