@@ -21,7 +21,7 @@ if PROJECT_ROOT not in sys.path:
 
 import config
 from kline_stream import start_kline_ws
-from indicator import calc_rsi, calc_macd
+from indicator import calc_rsi, calc_macd, _ema
 from risk_manager import calc_position_size, calculate_sl_tp
 from order_engine import place_market_order
 from paper_trader import simulate_market_fill, apply_fees
@@ -69,6 +69,7 @@ class Position:
         self.stop_loss = 0.0
         self.take_profit = 0.0
         self.highest_since_entry = 0.0
+        self.lowest_since_entry = 0.0
 
     def open(self, entry_price: float, qty: float, side: str = "LONG"):
         self.in_position = True
@@ -77,7 +78,8 @@ class Position:
         self.qty = qty
         self.entry_ts = int(time.time() * 1000)
         self.highest_since_entry = entry_price
-        self._set_sl_tp(entry_price)
+        self.lowest_since_entry = entry_price
+        self._set_sl_tp(entry_price, side)
 
     def close(self):
         self.in_position = False
@@ -87,16 +89,29 @@ class Position:
         self.stop_loss = 0.0
         self.take_profit = 0.0
         self.highest_since_entry = 0.0
+        self.lowest_since_entry = 0.0
 
-    def _set_sl_tp(self, price: float):
+    def _set_sl_tp(self, price: float, side: str = "LONG"):
         levels = calculate_sl_tp(
-            entry_price=price, side="BUY",
+            entry_price=price, side=("SELL" if side == "SHORT" else "BUY"),
             sl_pct=config.STOP_LOSS_PCT, tp_pct=config.TAKE_PROFIT_PCT,
         )
         self.stop_loss = levels["sl"]
         self.take_profit = levels["tp"]
 
     def update_trailing(self, current_price: float):
+        if self.side == "SHORT":
+            if current_price < self.lowest_since_entry:
+                self.lowest_since_entry = current_price
+            if config.USE_TRAILING_STOP:
+                new_sl = self.lowest_since_entry * (1 + config.TRAILING_STOP_PCT)
+                if new_sl < self.stop_loss:
+                    self.stop_loss = new_sl
+            if getattr(config, "USE_BREAKEVEN_STOP", False) and self.lowest_since_entry <= self.entry_price * (1 - config.BREAKEVEN_AT_PCT):
+                be_stop = self.entry_price * (1 - config.TRADING_FEE_PCT)
+                if be_stop < self.stop_loss:
+                    self.stop_loss = be_stop
+            return
         if current_price > self.highest_since_entry:
             self.highest_since_entry = current_price
         if config.USE_TRAILING_STOP:
@@ -110,6 +125,14 @@ class Position:
 
     def check_exit(self, current_price: float, rsi: float) -> Optional[str]:
         if not self.in_position:
+            return None
+        if self.side == "SHORT":
+            if current_price >= self.stop_loss:
+                return "SL"
+            if current_price <= self.take_profit:
+                return "TP"
+            if rsi < config.RSI_OVERSOLD:
+                return "SIG"
             return None
         if current_price <= self.stop_loss:
             return "SL"
@@ -429,8 +452,8 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                     print(f"\n[EXIT] {reason_str} for {symbol} @ {live_price:.2f}!")
                     result = execute_trade(symbol, "SELL", position.qty, live_price, mode, api_key, secret, reason=reason_str)
                     if result:
-                        pnl = (result["price"] - position.entry_price) * position.qty - result["fee"]
-                        pnl_pct = ((result["price"] - position.entry_price) / position.entry_price) * 100
+                        pnl = ((position.entry_price - result["price"]) if position.side == "SHORT" else (result["price"] - position.entry_price)) * position.qty - result["fee"]
+                        pnl_pct = (((position.entry_price - result["price"]) if position.side == "SHORT" else (result["price"] - position.entry_price)) / position.entry_price) * 100
                         print(f"  Realized PnL: {pnl:+.2f} USDT ({pnl_pct:+.2f}%)")
                         try:
                             conn = sqlite3.connect(TRADE_DB_PATH)
@@ -475,6 +498,10 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
         prev_rsi = rsi
         sma_val = calc_sma(recent_closes, config.TREND_SMA_PERIOD) if config.USE_TREND_FILTER else 0
         uptrend = is_uptrend(recent_closes, config.TREND_SMA_PERIOD, config.TREND_SLOPE_LOOKBACK) if config.USE_TREND_FILTER else True
+        short_signal = False
+        if getattr(config, "ALLOW_SHORT", False) and mode == "paper" and len(recent_closes) >= 51 and not uptrend:
+            _e20 = _ema(recent_closes, 20); _e50 = _ema(recent_closes, 50)
+            short_signal = _e20[-2] >= _e50[-2] and _e20[-1] < _e50[-1]
         if config.LOG_STATUS_EVERY_TICK:
             ts_str = time.strftime("%H:%M:%S")
             pos_str = ""
@@ -499,8 +526,8 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                 print(f"\n[EXIT] {reason_str} for {symbol}!")
                 result = execute_trade(symbol, "SELL", position.qty, close_price, mode, api_key, secret, reason=reason_str)
                 if result:
-                    pnl = (result["price"] - position.entry_price) * position.qty - result["fee"]
-                    pnl_pct = ((result["price"] - position.entry_price) / position.entry_price) * 100
+                    pnl = ((position.entry_price - result["price"]) if position.side == "SHORT" else (result["price"] - position.entry_price)) * position.qty - result["fee"]
+                    pnl_pct = (((position.entry_price - result["price"]) if position.side == "SHORT" else (result["price"] - position.entry_price)) / position.entry_price) * 100
                     print(f"  Realized PnL: {pnl:+.2f} USDT ({pnl_pct:+.2f}%)")
                     try:
                         conn = sqlite3.connect(TRADE_DB_PATH)
@@ -532,17 +559,38 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
             if signal != "BUY":
                 # No trained AI model loaded: fall back to the documented
                 # RSI + trend strategy (same signal as backtest.py)
-                if get_ai_predictor(symbol).trees:
+                if get_ai_predictor(symbol).trees and not short_signal:
                     continue
                 if getattr(config, "ENTRY_CONFIRM_RSI_CROSS", False):
-                    if not (prev_rsi_entry is not None and prev_rsi_entry < config.RSI_OVERSOLD <= rsi):
+                    if not (prev_rsi_entry is not None and prev_rsi_entry < config.RSI_OVERSOLD <= rsi) and not short_signal:
                         continue
-                elif rsi >= config.RSI_OVERSOLD:
+                elif rsi >= config.RSI_OVERSOLD and not short_signal:
                     continue
                 if getattr(config, "ENTRY_REQUIRE_MACD_POS", False) and macd_hist <= 0:
                     continue
                 signal = "BUY"
                 reason = "RSI SIGNAL (no AI model)"
+
+            # ---- SHORT ENTRY (paper only; live futures routing not yet wired) ----
+            if short_signal and signal != "BUY":
+                qty = calc_position_size(balance=balance, price=close_price, risk_pct=config.RISK_PER_TRADE, step_size=config.STEP_SIZE, min_notional=config.MIN_NOTIONAL, stop_loss_pct=config.STOP_LOSS_PCT)
+                if qty <= 0:
+                    print("[WARN] Short quantity too small; skipping.", file=sys.stderr)
+                    continue
+                result = execute_trade(symbol, "SELL", qty, close_price, mode, api_key, secret, reason="EMA CROSS-DOWN SHORT (paper)")
+                if result:
+                    position.open(result["price"], result["qty"], side="SHORT")
+                    last_trade_ts = int(time.time())
+                    print(f"  Short opened: SL={position.stop_loss:.2f} | TP={position.take_profit:.2f}")
+                    try:
+                        conn = sqlite3.connect(TRADE_DB_PATH)
+                        conn.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
+                        conn.execute("INSERT INTO positions (symbol, qty, entry_price, stop_loss, take_profit, opened_at) VALUES (?,?,?,?,?,?)",
+                                     (symbol, position.qty, position.entry_price, position.stop_loss, position.take_profit, int(time.time()*1000)))
+                        conn.commit(); conn.close()
+                    except Exception as e:
+                        print(f"[WARN] Short position save failed: {e}", file=sys.stderr)
+                continue
 
             # ENFORCE TREND FILTER: No buying in downtrends!
             if config.USE_TREND_FILTER and not uptrend:
