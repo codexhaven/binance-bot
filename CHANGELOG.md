@@ -27,3 +27,5 @@
 - [2026-12-25] cli.py/config.py: paper-mode short entries (EMA cross-down, ALLOW_SHORT) with side-aware Position SL/TP/trailing/exit logic and short PnL accounting; live spot still refuses shorts (futures testnet routing is the next step)
 - [2026-12-25] order_engine.py/cli.py/config.py: futures market-order routing (USE_FUTURES=1), futures balance endpoint, live shorts gated to futures (spot live refuses at startup); ALLOW_SHORT/USE_FUTURES overridable via env
 - [2026-12-25] dashboard_server.py (new): local web dashboard on 127.0.0.1:8765 (stdlib http.server, read-only, loopback-only guard)
+- [2026-12-25] dashboard_server.py: paper control panel (start/stop bot, live log, deposit/reset, backtest runner, ping, CSV export) — token-protected POSTs, localhost only
+- [2026-12-25] dashboard_server.py: Settings for API keys (saved to .env 0600, shown masked only, clear-keys action) + mode switch paper/testnet/mainnet (mainnet requires confirm word LIVE server-side; live shorts require futures)
