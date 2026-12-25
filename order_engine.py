@@ -95,6 +95,25 @@ def place_market_order(symbol: str, side: str, quantity: float,
         return {"code": -1, "msg": f"Order execution failed: {str(e)}"}
 
 
+def place_market_futures_order(symbol: str, side: str, quantity: float,
+                                 api_key: str, secret: str,
+                                 step_size: float = 0.000001) -> Dict[str, Any]:
+    """Place a MARKET order on Binance USD-M Futures (one-way mode).
+
+    SELL opens a short, BUY closes it. No leverage is set here — account
+    must already be in one-way position mode.
+    """
+    try:
+        qty_str = _format_quantity(quantity, step_size)
+        payload = {"symbol": symbol.upper(), "side": side.upper(), "type": "MARKET", "quantity": qty_str}
+        timestamp = int(time.time() * 1000)
+        url = f"{config.FUTURES_BASE_URL}/fapi/v1/order"
+        response = curl_post(url, api_key, secret, payload, timestamp)
+        return json.loads(response)
+    except (json.JSONDecodeError, ValueError, RuntimeError) as e:
+        return {"code": -1, "msg": f"Futures market order failed: {str(e)}"}
+
+
 def place_limit_order(symbol: str, side: str, quantity: float, price: float,
                       api_key: str, secret: str,
                       step_size: float = 0.000001,
