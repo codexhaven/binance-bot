@@ -21,3 +21,6 @@
 - [2026-12-25] cli.py: refuse mainnet live trading unless BINANCE_LIVE_CONFIRM=1 (testnet unaffected)
 - [2026-12-25] paper_account.py (new): persistent fake-money practice balance in trades.db (status/deposit/reset); cli.py paper mode uses/persists it; dashboard.py shows it
 - [2026-12-25] config.py/backtest.py/cli.py: adopt ENTRY_CONFIRM_RSI_CROSS=True (cut losses on 3/3 8000-candle sweeps); add dormant USE_BREAKEVEN_STOP and ENTRY_REQUIRE_MACD_POS options — both tested 2026-12-25 and rejected (BE stop killed TP winners on SOL; MACD gate produced zero trades), left disabled
+- [2026-12-25] train_model.py: chronological split (was random shuffle = time-series leakage); threshold selected on validation slice, test touched once
+- [2026-12-25] ai_predictor.py: saved model threshold now takes precedence over config.AI_THRESHOLD
+- [2026-12-25] backtest.py/config.py: ENTRY_MODE=ai|rsi in the unified backtester (identical sizing/exits/fees). Walk-forward check 2026-12-25: AI trained on older data lost -241 USDT vs RSI +37 on the same untouched 3000-candle BTCUSDT 15m segment — no proven AI edge; ai_backtest.py's uncapped sizing inflates its ROI, do not compare directly
