@@ -41,6 +41,12 @@ MIN_CANDLES_FOR_SIGNAL = 55
 # ============================================================
 # EXCHANGE SETTINGS
 # ============================================================
+import os as _os
+
+BINANCE_TESTNET = _os.environ.get("BINANCE_TESTNET", "0") == "1"
+SPOT_BASE_URL = "https://testnet.binance.vision" if BINANCE_TESTNET else "https://api.binance.com"
+FUTURES_BASE_URL = "https://testnet.binancefuture.com" if BINANCE_TESTNET else "https://fapi.binance.com"
+
 STEP_SIZE = 0.00001
 TICK_SIZE = 0.01
 MIN_NOTIONAL = 5.0
