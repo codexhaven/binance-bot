@@ -23,7 +23,7 @@ import config
 from kline_stream import start_kline_ws
 from indicator import calc_rsi, calc_macd, _ema
 from risk_manager import calc_position_size, calculate_sl_tp
-from order_engine import place_market_order
+from order_engine import place_market_order, place_market_futures_order
 from paper_trader import simulate_market_fill, apply_fees
 from trade_logger import init_db, log_trade, get_last_trade, DB_PATH as TRADE_DB_PATH
 import paper_account
@@ -146,6 +146,14 @@ class Position:
 def fetch_real_balance(api_key: str, secret: str, asset: str = "USDT") -> float:
     try:
         params = {"recvWindow": "5000"}
+        if getattr(config, "USE_FUTURES", False):
+            url = f"{config.FUTURES_BASE_URL}/fapi/v2/account"
+            resp_str = curl_get(url, api_key, secret, params)
+            data = json.loads(resp_str)
+            if isinstance(data, dict) and data.get("code"):
+                print(f"[ERROR] Binance futures balance API error: {data.get('msg')}", file=sys.stderr)
+                return 0.0
+            return float(data.get("availableBalance") or data.get("totalWalletBalance") or 0)
         url = f"{config.SPOT_BASE_URL}/api/v3/account"
         resp_str = curl_get(url, api_key, secret, params)
         data = json.loads(resp_str)
@@ -322,7 +330,10 @@ def execute_trade(
         avg_price = net_price
     else:
         try:
-            resp = place_market_order(symbol, side, qty, api_key, secret, step_size=config.STEP_SIZE)
+            if getattr(config, "USE_FUTURES", False):
+                resp = place_market_futures_order(symbol, side, qty, api_key, secret, step_size=config.STEP_SIZE)
+            else:
+                resp = place_market_order(symbol, side, qty, api_key, secret, step_size=config.STEP_SIZE)
             if isinstance(resp, dict) and resp.get("code") and resp.get("code") != 200:
                 print(f"[ERROR] Order rejected: {resp.get('msg')}", file=sys.stderr)
                 return None
@@ -499,7 +510,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
         sma_val = calc_sma(recent_closes, config.TREND_SMA_PERIOD) if config.USE_TREND_FILTER else 0
         uptrend = is_uptrend(recent_closes, config.TREND_SMA_PERIOD, config.TREND_SLOPE_LOOKBACK) if config.USE_TREND_FILTER else True
         short_signal = False
-        if getattr(config, "ALLOW_SHORT", False) and mode == "paper" and len(recent_closes) >= 51 and not uptrend:
+        if getattr(config, "ALLOW_SHORT", False) and (mode == "paper" or getattr(config, "USE_FUTURES", False)) and len(recent_closes) >= 51 and not uptrend:
             _e20 = _ema(recent_closes, 20); _e50 = _ema(recent_closes, 50)
             short_signal = _e20[-2] >= _e50[-2] and _e20[-1] < _e50[-1]
         if config.LOG_STATUS_EVERY_TICK:
@@ -577,7 +588,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                 if qty <= 0:
                     print("[WARN] Short quantity too small; skipping.", file=sys.stderr)
                     continue
-                result = execute_trade(symbol, "SELL", qty, close_price, mode, api_key, secret, reason="EMA CROSS-DOWN SHORT (paper)")
+                result = execute_trade(symbol, "SELL", qty, close_price, mode, api_key, secret, reason=("EMA CROSS-DOWN SHORT (paper)" if mode == "paper" else "EMA CROSS-DOWN SHORT (futures)"))
                 if result:
                     position.open(result["price"], result["qty"], side="SHORT")
                     last_trade_ts = int(time.time())
@@ -642,6 +653,9 @@ if __name__ == "__main__":
     secret = os.environ.get("BINANCE_SECRET") or os.environ.get("BINANCE_API_SECRET", "")
     if mode == "live" and not (api_key and secret):
         print("[ERROR] Live mode requires BINANCE_API_KEY and BINANCE_SECRET in .env.", file=sys.stderr)
+        sys.exit(1)
+    if mode == "live" and getattr(config, "ALLOW_SHORT", False) and not getattr(config, "USE_FUTURES", False):
+        print("[ERROR] ALLOW_SHORT on live requires USE_FUTURES=1 — spot cannot short. Refusing to start.", file=sys.stderr)
         sys.exit(1)
     if mode == "live" and not config.BINANCE_TESTNET and os.environ.get("BINANCE_LIVE_CONFIRM") != "1":
         print("[ERROR] Refusing MAINNET live trading: set BINANCE_LIVE_CONFIRM=1 only when you intend real orders.", file=sys.stderr)
