@@ -34,3 +34,6 @@
 - [2026-12-25] dashboard_server.py: persist UI selections (symbol/interval/mode/shorts/futures) in dashboard_state.json across refreshes/server restarts (autosaved on change); running-bot info restored from last_run after dashboard restart
 - [2026-12-25] dashboard_server.py: app-style tabbed views (no long scroll; hash-persisted tab, refresh pauses while typing) + manual trade ticket (paper/testnet BUY/SELL by USDT amount with tracked paper positions; mainnet manual orders intentionally not offered in browser)
 - [2026-12-25] dashboard_server.py: Account view — read-only real Binance balance (spot/futures) + USDT TRX deposit address via saved keys (signed calls only on button click, cached result; no order/deposit capability)
+- [2026-12-25] api_client.py: signed requests default recvWindow=60000 (clock-skew tolerance)
+- [2026-12-25] dashboard_server.py: account-balance network selector (mainnet/testnet) with -1022 hint; manual trades appended to bot.log so the Log view shows them
+- [2026-12-25] cli.py: bot adopts manual/external positions placed via the dashboard while running (checked on heartbeat and candle close, on top of startup restore)
