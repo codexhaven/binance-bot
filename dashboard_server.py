@@ -252,14 +252,14 @@ def ping_binance():
 
 
 # ---------------------------------------------------------------- page data
-def _load_stats():
+def _load_stats(mode_filter="paper"):
     stats = {"trades": 0, "buys": 0, "sells": 0, "fees": 0.0, "pnl": 0.0, "wins": 0, "equity": [], "rows": []}
     try:
         conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT ts, symbol, side, qty, price, fee, realized_pnl, mode, order_id "
-            "FROM trades ORDER BY ts DESC LIMIT 100"
+            "FROM trades WHERE mode = ? ORDER BY ts DESC LIMIT 100", (mode_filter,)
         ).fetchall()
         conn.close()
     except Exception:
@@ -340,6 +340,10 @@ pre { background: #070a0f; border: 1px solid #1e293b; border-radius: 10px; paddi
 .chart { width: 100%; height: auto; display: block; }
 .view { display: none; } .view.active { display: block; }
 .side nav a.nav-active { background: #16202f; color: #fff; }
+.envswitch { display: flex; gap: 6px; margin: 10px 0; }
+.envbtn { flex: 1; background: #1e293b; padding: 8px 4px; font-size: 12px; }
+.envbtn.env-on { background: #16a34a; }
+.envbtn.env-main.env-on { background: #b91c1c; }
 @media (max-width: 760px) {
   .app { flex-direction: column; }
   .side { width: auto; flex: none; height: auto; position: static; flex-direction: row; flex-wrap: wrap; align-items: center; }
@@ -351,8 +355,9 @@ pre { background: #070a0f; border: 1px solid #1e293b; border-radius: 10px; paddi
 
 
 
-def _fetch_candles(symbol, interval, limit=60):
-    url = f"{config.SPOT_BASE_URL}/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}"
+def _fetch_candles(symbol, interval, limit=60, testnet=False):
+    base = "https://testnet.binance.vision" if testnet else "https://api.binance.com"
+    url = f"{base}/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}"
     try:
         r = subprocess.run(["curl", "-s", "--max-time", "10", url],
                            capture_output=True, text=True, timeout=15)
@@ -595,17 +600,51 @@ def _fetch_account_html(use_futures, testnet=False):
         return f"<p class='neg'>balance fetch failed: {html.escape(str(e))}</p>"
 
 
+
+REAL_CACHE = {"at": 0, "key": None, "html": "", "value": None}
+
+
+def _real_balance(env):
+    """(headline, html) for the overview card in testnet/mainnet envs; cached 30s."""
+    if env == "paper":
+        return None, ""
+    if not _keys_configured():
+        return None, ""
+    use_fut = bool(_load_state().get("use_futures"))
+    cache_key = (env, use_fut)
+    now = time.time()
+    if REAL_CACHE["key"] == cache_key and now - REAL_CACHE["at"] < 30 and REAL_CACHE["html"]:
+        return REAL_CACHE["value"], REAL_CACHE["html"]
+    html_out = _fetch_account_html(use_fut, testnet=(env == "testnet"))
+    text = re.sub("<[^>]+>", " ", html_out)
+    value = None
+    m = re.search(r"Available:\s*([\d.]+)\s*USDT", text)
+    if m:
+        value = f"{float(m.group(1)):.2f} USDT"
+    else:
+        m = re.search(r"USDT:\s*free=([\d.]+)\s*locked=([\d.]+)", text)
+        if m:
+            value = f"{float(m.group(1)) + float(m.group(2)):.2f} USDT"
+    if "Binance error" in text:
+        value = "⚠️ error"
+    REAL_CACHE.update(at=now, key=cache_key, html=html_out, value=value)
+    return value, html_out
+
+
 def render_page() -> bytes:
     state = _load_state()
     pref_symbol = state.get("symbol", "BTCUSDT")
     pref_interval = state.get("interval", "1h")
     pref_mode = state.get("mode", "paper")
+    env = state.get("env") or pref_mode
+    if env not in ("paper", "testnet", "mainnet"):
+        env = "paper"
     def _opts(selected):
         return "".join(
             f"<option value='{i}'{' selected' if i == selected else ''}>{i}</option>" for i in INTERVALS)
     interval_opts = _opts(pref_interval)
     _run = BOT if BOT.get("symbol") else (state.get("last_run") or {})
-    s = _load_stats()
+    s = _load_stats("paper" if env == "paper" else "live")
     fake_balance = paper_account.get_balance()
     fake_html = f"{fake_balance:.2f} USDT" if fake_balance is not None else "—"
     pid = bot_pid()
@@ -637,7 +676,7 @@ def render_page() -> bytes:
     flash_html = f'<div class="flash">{html.escape(FLASH)}</div>' if FLASH else ""
     chart_symbol = (_run.get("symbol") if _run else None) or pref_symbol or config.SYMBOL
     chart_interval = (_run.get("interval") if _run else None) or pref_interval or config.INTERVAL
-    candles = _fetch_candles(chart_symbol, chart_interval, 60)
+    candles = _fetch_candles(chart_symbol, chart_interval, 60, testnet=(env == "testnet"))
     chart_svg = _candles_svg(candles, s["rows"])
     if candles:
         _last = float(candles[-1][4]); _first = float(candles[0][4])
@@ -661,6 +700,13 @@ def render_page() -> bytes:
                    + (" · futures on" if state.get("use_futures") else ""))
     account_html = ACCOUNT_CACHE["html"] or "<p class='note'>No balance fetched yet — save API keys in Settings, then click Show real balance.</p>"
     account_at_html = f"<span class='note'>last fetched {ACCOUNT_CACHE['at']}</span>" if ACCOUNT_CACHE["at"] else ""
+    if env == "paper":
+        overview_balance_card = f'''<div class="card"><div class="label">Practice (fake) balance</div><div class="value">{fake_html}</div><div class="sub">paper account · persists in trades.db</div></div>'''
+    else:
+        _rv, _rh = _real_balance(env)
+        _rv_html = html.escape(_rv) if _rv else "— add keys"
+        overview_balance_card = f'''<div class="card"><div class="label">Real balance ({env})</div><div class="value">{_rv_html}</div><div class="sub">live Binance · {'testnet (fake funds)' if env == 'testnet' else 'MAINNET real money'} · details in Account tab</div></div>'''
+    manual_mainnet_note = "<p class='neg'>Mainnet manual orders are terminal-only (BINANCE_LIVE_CONFIRM=1 in cli.py) — the browser form is disabled in this environment.</p>" if env == "mainnet" else ""
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -669,6 +715,13 @@ def render_page() -> bytes:
 <div class="app">
   <aside class="side">
     <div class="brand">🤖 Binance Bot</div>
+    <form method="post" action="/control/env" class="envswitch">
+      <input type="hidden" name="token" value="{TOKEN}">
+      <button type="submit" name="env" value="paper" class="envbtn{' env-on' if env == 'paper' else ''}">Paper</button>
+      <button type="submit" name="env" value="testnet" class="envbtn{' env-on' if env == 'testnet' else ''}">Testnet</button>
+      <button type="submit" name="env" value="mainnet" class="envbtn env-main{' env-on' if env == 'mainnet' else ''}">Mainnet</button>
+    </form>
+    <p class="note">Environment applies everywhere: balances, chart, manual trades &amp; bot start. Saved across refreshes/restarts.</p>
     <nav>
       <a href="#overview" data-view="overview">📊 Overview</a>
       <a href="#trade" data-view="trade">🎛️ Trade</a>
@@ -689,7 +742,7 @@ def render_page() -> bytes:
 
     <section class="view" id="view-overview">
       <div class="cards">
-        <div class="card"><div class="label">Practice (fake) balance</div><div class="value">{fake_html}</div><div class="sub">paper account · persists in trades.db</div></div>
+        {overview_balance_card}
         <div class="card"><div class="label">Realized PnL</div><div class="value">{s['pnl']:+.2f}</div><div class="sub">USDT · last {s['trades']} trades</div>{spark}</div>
         <div class="card"><div class="label">Trades</div><div class="value">{s['trades']}</div><div class="sub">{s['buys']} buys / {s['sells']} sells</div></div>
         <div class="card"><div class="label">Win rate</div><div class="value">{win_rate:.1f}%</div><div class="sub">{s.get('wins', 0)} winning trades</div></div>
@@ -710,13 +763,12 @@ def render_page() -> bytes:
           <label>Symbol <input name="symbol" value="{pref_symbol}" size="10" pattern="[A-Za-z0-9]{{3,20}}" required></label>
           <select name="side"><option value="BUY">BUY</option><option value="SELL">SELL / close long</option></select>
           <label>Amount <input name="amount" type="number" step="any" min="0" placeholder="1000" size="9" required></label> USDT
-          <select name="mode">
-            <option value="paper" selected>paper (fake money)</option>
-            <option value="testnet">testnet (fake funds, real orders)</option>
-          </select>
+          <input type="hidden" name="mode" value="{'testnet' if env == 'testnet' else 'paper'}">
+          <span class="note">Environment: <b>{env}</b></span>
           <label><input type="checkbox" name="use_futures"> futures</label>
-          <button type="submit">Place manual order</button>
+          <button type="submit"{' disabled' if env == 'mainnet' else ''}>Place manual order</button>
         </form>
+        {manual_mainnet_note}
         <p class="note">Paper BUY opens a tracked long position and debits your fake balance; paper SELL closes the whole long position for that symbol. Testnet orders go to Binance testnet with your saved keys. Mainnet manual orders are intentionally not offered here — terminal only, behind BINANCE_LIVE_CONFIRM=1.</p>
       </div>
 
@@ -726,11 +778,8 @@ def render_page() -> bytes:
           <input type="hidden" name="token" value="{TOKEN}">
           <input name="symbol" value="{pref_symbol}" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
           <select name="interval">{interval_opts}</select>
-          <select name="mode">
-            <option value="paper"{' selected' if pref_mode == 'paper' else ''}>paper (fake money)</option>
-            <option value="testnet"{' selected' if pref_mode == 'testnet' else ''}>testnet live (fake funds)</option>
-            <option value="mainnet"{' selected' if pref_mode == 'mainnet' else ''}>⚠️ MAINNET live (real money)</option>
-          </select>
+          <input type="hidden" name="mode" value="{env}">
+          <span class="note">Environment: <b>{env}</b> (switch in sidebar)</span>
           <label><input type="checkbox" name="allow_short"{' checked' if state.get('allow_short') else ''}> allow shorts</label>
           <label><input type="checkbox" name="use_futures"{' checked' if state.get('use_futures') else ''}> futures</label>
           <input name="confirm_live" placeholder="type LIVE for mainnet" size="18" autocomplete="off">
@@ -774,8 +823,8 @@ def render_page() -> bytes:
             <option value="futures">Futures account</option>
           </select>
           <select name="network">
-            <option value="mainnet" selected>mainnet (real)</option>
-            <option value="testnet">testnet (fake funds)</option>
+            <option value="mainnet"{' selected' if env == 'mainnet' else ''}>mainnet (real)</option>
+            <option value="testnet"{' selected' if env == 'testnet' else ''}>testnet (fake funds)</option>
           </select>
           <button type="submit" class="grey">Show real balance</button>
         </form>
@@ -973,6 +1022,15 @@ class Handler(BaseHTTPRequestHandler):
                 ACCOUNT_CACHE["html"] = _fetch_account_html(one("account_type") == "futures", testnet=(one("network") == "testnet"))
                 ACCOUNT_CACHE["at"] = time.strftime("%H:%M:%S")
                 FLASH = f"real balance refreshed at {ACCOUNT_CACHE['at']} (read-only — no orders placed)"
+            elif path == "/control/env":
+                _env = one("env", "paper")
+                if _env in ("paper", "testnet", "mainnet"):
+                    _save_state({"env": _env, "mode": _env})
+                    FLASH = (f"environment switched to {_env}" +
+                             (" ⚠️ MAINNET: real money — bot start still requires typing LIVE; manual orders stay terminal-only." if _env == "mainnet" else
+                              " (fake funds via testnet keys)" if _env == "testnet" else " (fake practice money)"))
+                else:
+                    FLASH = f"bad environment: {_env}"
             elif path == "/control/prefs":
                 upd = {}
                 if one("symbol"):
@@ -983,6 +1041,8 @@ class Handler(BaseHTTPRequestHandler):
                     upd["mode"] = one("mode")
                 upd["allow_short"] = one("allow_short") == "on"
                 upd["use_futures"] = one("use_futures") == "on"
+                if "mode" in upd:
+                    upd["env"] = upd["mode"]
                 _save_state(upd)
                 self._send(204, b"")
                 return
