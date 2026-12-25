@@ -26,6 +26,7 @@ from risk_manager import calc_position_size, calculate_sl_tp
 from order_engine import place_market_order
 from paper_trader import simulate_market_fill, apply_fees
 from trade_logger import init_db, log_trade, get_last_trade, DB_PATH as TRADE_DB_PATH
+import paper_account
 from api_client import curl_get
 from ai_predictor import AIPredictor, extract_features as ai_extract_features
 
@@ -382,8 +383,8 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
         balance = fetch_real_balance(api_key, secret, config.QUOTE_ASSET)
         print(f"[INFO] Real {config.QUOTE_ASSET} balance: {balance:.2f}")
     else:
-        balance = config.PAPER_BALANCE
-        print(f"[INFO] Paper balance: {balance:.2f} {config.QUOTE_ASSET}")
+        balance = paper_account.ensure_account()["balance"]
+        print(f"[INFO] Practice (fake) balance: {balance:.2f} {config.QUOTE_ASSET} — persists across restarts; reset with: python3 paper_account.py reset")
     print(f"[INFO] Bot running. Evaluates on {interval} candle close. Press Ctrl+C to stop.\n")
     while True:
         try:
@@ -437,6 +438,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                         last_trade_ts = int(time.time())
                         if mode == "paper":
                             balance += pnl
+                            paper_account.set_balance(balance)
                     continue
             
             # Show position info in heartbeat
@@ -511,6 +513,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                         pass
                     if mode == "paper":
                         balance += pnl
+                        paper_account.set_balance(balance)
                 continue
         # ---- ENTRY LOGIC ----
         if not position.in_position:
