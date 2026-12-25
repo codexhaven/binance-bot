@@ -124,14 +124,13 @@ def load_dataset(filename):
         except: continue
     return X, y, fn
 
-def split_stratified(X, y, test_size=0.2, seed=42):
-    random.seed(seed)
-    i0 = [i for i in range(len(y)) if y[i]==0]
-    i1 = [i for i in range(len(y)) if y[i]==1]
-    random.shuffle(i0); random.shuffle(i1)
-    t0 = int(len(i0)*test_size); t1 = int(len(i1)*test_size)
-    ti = i0[:t0]+i1[:t1]; tri = i0[t0:]+i1[t1:]
-    return ([X[i] for i in tri],[X[i] for i in ti],[y[i] for i in tri],[y[i] for i in ti])
+def split_chronological(X, y, test_size=0.3):
+    """Temporal split: first (1-test_size) rows train, last test_size rows test.
+    Rows MUST be in chronological order (generate_dataset.py emits them sorted).
+    The previous random stratified shuffle leaked future into train for
+    time-series rows and inflated measured accuracy."""
+    n = len(y); cut = int(n * (1 - test_size))
+    return X[:cut], X[cut:], y[:cut], y[cut:]
 
 def train_and_evaluate(csv_file):
     symbol = csv_file.split("_")[0].upper()
@@ -143,29 +142,58 @@ def train_and_evaluate(csv_file):
     print(f"  Wins (1): {w} | Losses (0): {n-w}")
     print(f"  Win rate: {w/n*100:.1f}%")
     print(f"  Features: {len(fn)}")
-    Xtr, Xte, ytr, yte = split_stratified(X, y)
-    print(f"\n  Train: {len(ytr)} ({sum(ytr)} wins) | Test: {len(yte)} ({sum(yte)} wins)")
-    model = RandomForest(n_estimators=150, max_depth=8, min_samples_split=10,
-                         max_features=4, random_state=42, class_weight='balanced')
-    print(f"\n  Training Random Forest (150 trees, max_depth=8)...")
-    t0 = time.time(); model.fit(Xtr, ytr); t1 = time.time()
-    print(f"  Done in {t1-t0:.1f}s")
-    ypr = model.predict_proba(Xte)
-    print(f"\n{'='*60}\n  THRESHOLD ANALYSIS\n{'='*60}")
-    print(f"  {'Threshold':>10} | {'Signals':>8} | {'Wins':>5} | {'Win%':>6} | {'Exp PnL':>8}")
-    print(f"  {'-'*10}-+-{'-'*8}-+-{'-'*5}-+-{'-'*6}-+-{'-'*8}")
-    bt, bp = 0.5, -999
-    for th in [0.50,0.55,0.60,0.65,0.70,0.75,0.80,0.85]:
+    Xtr, Xte, ytr, yte = split_chronological(X, y, test_size=0.3)
+    print(f"\nTrain (first 70%, chronological): {len(ytr)} ({sum(ytr)} wins) | Test (last 30%): {len(yte)} ({sum(yte)} wins)")
+
+    def _scan(model, X_, y_, label):
+        """Threshold scan on the given slice. Returns (best_threshold, best_pnl)."""
+        print(f"\n{'='*60}\nTHRESHOLD SCAN — {label}\n{'='*60}")
+        print(f"  {'Threshold':>10} | {'Signals':>8} | {'Wins':>5} | {'Win%':>6} | {'Exp PnL':>8}")
+        print(f"  {'-'*10}-+-{'-'*8}-+-{'-'*5}-+-{'-'*6}-+-{'-'*8}")
+        ypr = model.predict_proba(X_)
+        bt_, bp = 0.5, -999
+        for th in [0.50,0.55,0.60,0.65,0.70,0.75,0.80,0.85]:
+            pr = [1 if p>=th else 0 for p in ypr]
+            s = sum(pr); wins = sum(1 for i in range(len(y_)) if pr[i]==1 and y_[i]==1)
+            if s > 0:
+                wr = wins/s*100; pnl = (wr/100*2.5)-((100-wr)/100*2.5)-0.1
+                print(f"  {th*100:>9.0f}% | {s:>8} | {wins:>5} | {wr:>5.1f}% | {pnl:>+7.2f}%")
+                if pnl > bp and s >= 5: bp = pnl; bt_ = th
+            else:
+                print(f"  {th*100:>9.0f}% | {s:>8} | {wins:>5} |   N/A |     N/A")
+        print(f"  Best ({label}): {bt_*100:.0f}% threshold (Exp PnL: {bp:+.2f}%)")
+        return bt_, bp
+
+    def _test_at(model, th):
+        ypr = model.predict_proba(Xte)
         pr = [1 if p>=th else 0 for p in ypr]
         s = sum(pr); wins = sum(1 for i in range(len(yte)) if pr[i]==1 and yte[i]==1)
-        if s > 0:
-            wr = wins/s*100; pnl = (wr/100*2.5)-((100-wr)/100*2.5)-0.1
-            print(f"  {th*100:>9.0f}% | {s:>8} | {wins:>5} | {wr:>5.1f}% | {pnl:>+7.2f}%")
-            if pnl > bp and s >= 5: bp = pnl; bt = th
-        else:
-            print(f"  {th*100:>9.0f}% | {s:>8} | {wins:>5} |   N/A |     N/A")
-    print(f"\n  Best: {bt*100:.0f}% threshold (Exp PnL: {bp:+.2f}%)")
-    print(f"\n{'='*60}\n  FEATURE IMPORTANCE\n{'='*60}")
+        wr = wins/s*100 if s else 0.0
+        pnl = (wr/100*2.5)-((100-wr)/100*2.5)-0.1 if s else 0.0
+        acc = sum(1 for i in range(len(yte)) if pr[i]==yte[i])/len(yte)*100 if yte else 0.0
+        print(f"\nTEST (untouched, threshold={th*100:.0f}%): signals={s} wins={wins} win%={wr:.1f} expPnL={pnl:+.2f}% accuracy={acc:.1f}%")
+        return pnl
+
+    # 1) Train on first 80% of the train slice, pick threshold on its last 20% (validation)
+    vcut = int(len(ytr) * 0.8)
+    print(f"\nTraining Random Forest (150 trees, max_depth=8) on first {vcut} rows...")
+    t0 = time.time()
+    model_val = RandomForest(n_estimators=150, max_depth=8, min_samples_split=10,
+                             max_features=4, random_state=42, class_weight='balanced')
+    model_val.fit(Xtr[:vcut], ytr[:vcut])
+    print(f"  Done in {time.time()-t0:.1f}s")
+    bt, bp = _scan(model_val, Xtr[vcut:], ytr[vcut:], "VALIDATION (threshold selection)")
+
+    # 2) Retrain on the full train slice, evaluate ONCE on the untouched test slice
+    print(f"\nRetraining on full train slice ({len(ytr)} rows)...")
+    t0 = time.time()
+    model = RandomForest(n_estimators=150, max_depth=8, min_samples_split=10,
+                         max_features=4, random_state=42, class_weight='balanced')
+    model.fit(Xtr, ytr)
+    print(f"  Done in {time.time()-t0:.1f}s")
+    _test_at(model, bt)
+
+    print(f"\n{'='*60}\nFEATURE IMPORTANCE\n{'='*60}")
     imp = model.feature_importances_
     si = sorted(range(len(imp)), key=lambda i: imp[i], reverse=True)
     for idx in si:
