@@ -13,7 +13,7 @@ This catches pullbacks in uptrends: "buy the dip" strategy.
 SYMBOL = "BTCUSDT"
 INTERVAL = "15m"
 
-RSI_OVERSOLD = 40              # Raised from 35 -> 40 for more signals
+RSI_OVERSOLD = 30              # Tuned 2026-12-25: 40 lost on every large backtest; 30 = fewer, less-bad trades (still negative expectancy, see below)
 RSI_OVERBOUGHT = 78
 USE_MACD_CONFIRM = False
 
@@ -29,7 +29,7 @@ RISK_PER_TRADE = 0.02
 STOP_LOSS_PCT = 0.012
 TAKE_PROFIT_PCT = 0.020
 USE_TRAILING_STOP = True
-TRAILING_STOP_PCT = 0.0150
+TRAILING_STOP_PCT = 0.030      # Tuned 2026-12-25: 1.5% trail hurt on all datasets; 3.0% rarely binds
 
 # ============================================================
 # POSITION MANAGEMENT
@@ -67,3 +67,8 @@ CSV_PATH = "trades_export.csv"
 
 # AI Settings
 AI_THRESHOLD = 0.70  # Backtest-proven sweet spot (75% = 100% win rate on ETH)
+
+# WARNING (2026-12-25 large-backtest sweep, 3000x15m BTC/ETH/SOL + 1000x1h BTC):
+# every tested variant still had negative expectancy on BTC/ETH 15m. Treat this
+# strategy as unproven — paper-trade only until a variant shows robust,
+# out-of-sample profit. Do not run live on these defaults.
