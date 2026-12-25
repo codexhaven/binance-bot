@@ -6,6 +6,7 @@ Key insight: RSI oversold + price above SMA = nearly impossible.
 Fix: Use SMA SLOPE (rising SMA = uptrend) instead of price vs SMA.
 This catches pullbacks in uptrends: "buy the dip" strategy.
 """
+import os as _os
 
 # ============================================================
 # STRATEGY SETTINGS
@@ -14,7 +15,8 @@ SYMBOL = "BTCUSDT"
 INTERVAL = "15m"
 
 RSI_OVERSOLD = 30              # Tuned 2026-12-25: 40 lost on every large backtest; 30 = fewer, less-bad trades (still negative expectancy, see below)
-ALLOW_SHORT = False              # Paper-mode EMA-cross-down shorts (live futures short routing not yet wired; spot live refuses shorts)
+ALLOW_SHORT = _os.environ.get("ALLOW_SHORT", "0") == "1"  # EMA cross-down shorts: paper, or live only with USE_FUTURES (spot refuses)
+USE_FUTURES = _os.environ.get("USE_FUTURES", "0") == "1"  # Route live orders to Binance Futures (required for shorts)
 ENTRY_MODE = "rsi"               # "rsi" (default) or "ai" (trained model in backtest.py/cli.py AI-first path)
 ENTRY_CONFIRM_RSI_CROSS = True   # Adopted 2026-12-25: cut losses on 3/3 large backtests (vs same-candle RSI<30 entries)
 RSI_OVERBOUGHT = 78
