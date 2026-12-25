@@ -19,3 +19,4 @@
 - [2026-12-25] backtest.py: paginate candle fetches beyond Binance 1000-candle limit
 - [2026-12-25] config.py: tune RSI_OVERSOLD 40->30, TRAILING_STOP_PCT 1.5%->3.0% after large-backtest sweep (still negative expectancy on BTC/ETH 15m — paper only)
 - [2026-12-25] cli.py: refuse mainnet live trading unless BINANCE_LIVE_CONFIRM=1 (testnet unaffected)
+- [2026-12-25] paper_account.py (new): persistent fake-money practice balance in trades.db (status/deposit/reset); cli.py paper mode uses/persists it; dashboard.py shows it
