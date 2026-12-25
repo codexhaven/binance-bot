@@ -17,6 +17,7 @@ if PROJECT_ROOT not in sys.path:
 import config
 from indicator import calc_rsi, calc_macd
 from risk_manager import calc_position_size, calculate_sl_tp
+from ai_predictor import AIPredictor, extract_features as ai_extract_features
 
 
 def calc_sma(closes: List[float], period: int) -> float:
@@ -84,6 +85,13 @@ def backtest(symbol: str, interval: str, num_candles: int):
           f" -> {time.strftime('%Y-%m-%d %H:%M', time.localtime(candles[-1][0]/1000))}")
 
     closes = []
+    candle_dicts = []
+    ai_predictor = None
+    if getattr(config, "ENTRY_MODE", "rsi") == "ai":
+        ai_predictor = AIPredictor(symbol)
+        if not ai_predictor.trees:
+            print("[ERROR] ENTRY_MODE=ai but no trained model found; falling back to RSI signal")
+            ai_predictor = None
     balance = config.PAPER_BALANCE
     initial_balance = balance
     in_position = False
@@ -107,6 +115,10 @@ def backtest(symbol: str, interval: str, num_candles: int):
         high_price = float(candle[2])
         low_price = float(candle[3])
         closes.append(close_price)
+        candle_dicts.append({
+            "open_time": int(candle[0]), "open": float(candle[1]), "high": float(candle[2]),
+            "low": float(candle[3]), "close": close_price, "volume": float(candle[5]),
+        })
         if len(closes) > 200:
             closes.pop(0)
         if len(closes) < config.MIN_CANDLES_FOR_SIGNAL:
@@ -175,7 +187,10 @@ def backtest(symbol: str, interval: str, num_candles: int):
                 continue
 
         if not in_position and len(closes) >= config.MIN_CANDLES_FOR_SIGNAL:
-            entry_signal = (prev_rsi_entry is not None and prev_rsi_entry < config.RSI_OVERSOLD <= rsi) if getattr(config, "ENTRY_CONFIRM_RSI_CROSS", False) else (rsi < config.RSI_OVERSOLD)
+            if ai_predictor is not None:
+                entry_signal = ai_predictor.predict(candle_dicts)[0]
+            else:
+                entry_signal = (prev_rsi_entry is not None and prev_rsi_entry < config.RSI_OVERSOLD <= rsi) if getattr(config, "ENTRY_CONFIRM_RSI_CROSS", False) else (rsi < config.RSI_OVERSOLD)
             if entry_signal and macd_ok:
                 if config.USE_TREND_FILTER and not uptrend:
                     skipped_by_trend += 1
