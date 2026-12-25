@@ -6,7 +6,15 @@ It can run in **paper‑trading** mode for strategy testing or in **live** mode 
 - [Prerequisites](#prerequisites)  
 - [Installation](#installation)  
 - [Configuration](#configuration)  
-- [Running the Bot](#running-the-bot)  
+- [### Testnet (recommended before live)
+Set `BINANCE_TESTNET=1` in the environment (or export it before running) to point spot/futures
+trading calls at Binance testnet (`testnet.binance.vision` / `testnet.binancefuture.com`)
+instead of mainnet. Testnet uses separate API keys (create them on the testnet site) and fake
+funds — use it to rehearse live mode end-to-end before touching real money. Historical-data
+scripts (`backtest.py`, `generate_dataset.py`, `ai_backtest.py`) always read mainnet market
+data, with or without testnet.
+
+Running the Bot](#running-the-bot)  
 - [Command Reference](#command-reference)  
 - [Project Structure](#project-structure)  
 - [Testing & Debugging](#testing--debugging)  
@@ -27,13 +35,13 @@ It can run in **paper‑trading** mode for strategy testing or in **live** mode 
 |------|----------------|-----|
 | Python | 3.9+ | Standard library only; no external wheels required. |
 | `curl` | any | Used by `api_client.py` to call Binance REST. |
-| `websocat` | 1.9+ | Binary for Binance WebSocket streaming (install via package manager). |
+| `websocat` | – | Not required: candle streaming uses REST polling (`kline_stream.py`). |
 | SQLite3 CLI | any | Persistent trade storage. |
 | Binance API keys | – | Required for live mode (store in `.env`). |
 ### Android / Termux
 If you are on Termux (aarch64), install the binaries with:
 ```bash
-pkg install python curl sqlite websocat
+pkg install python curl sqlite
 Installation
 # Clone the repository
 git clone https://github.com/codexhaven/binance-bot.git
@@ -54,14 +62,14 @@ All strategy and risk parameters are centralized in config.py. Edit this file to
 # Strategy
 INTERVAL = "15m"
 RSI_OVERSOLD = 40
-RSI_OVERBOUGHT = 70
+RSI_OVERBOUGHT = 78
 USE_TREND_FILTER = True
 TREND_SMA_PERIOD = 50
 # Risk Management
 RISK_PER_TRADE = 0.02          # 2% of balance per trade
-STOP_LOSS_PCT = 0.035          # 3.5% stop loss
-TAKE_PROFIT_PCT = 0.025        # 2.5% take profit
-TRAILING_STOP_PCT = 0.025      # 2.5% trailing stop
+STOP_LOSS_PCT = 0.012          # 1.2% stop loss
+TAKE_PROFIT_PCT = 0.020        # 2.0% take profit
+TRAILING_STOP_PCT = 0.0150     # 1.5% trailing stop
 Running the Bot
 1. Backtest First
 Always test your strategy on historical data before running live:
@@ -79,7 +87,7 @@ Fetch recent candle history via REST to seed indicators.
 Open a WebSocket to receive live candle closes.
 Maintain a rolling list of closing prices.
 Compute RSI (14‑period), MACD (12‑26‑9), and SMA50 on each new close.
-Entry: If RSI < 40 AND SMA50 is rising → BUY.
+Entry: AI model signal if a trained model (`<symbol>_model.pkl`) is present, otherwise RSI < 40 AND SMA50 rising → BUY.
 Exit: If Stop‑Loss hit OR Take‑Profit hit OR RSI > 70 OR Trailing Stop hit → SELL.
 In paper mode, simulate fills using the current order‑book depth snapshot.
 Log every trade to trades.db and print a concise summary to stdout.
