@@ -34,6 +34,7 @@ def run_backtest_at_threshold(ai, candles, threshold, sl_pct=0.025, tp_pct=0.025
     stop_loss = 0
     take_profit = 0
     entry_idx = 0
+    entry_proba = 0.0
 
     for i in range(200, len(candles)):
         c = candles[i]
