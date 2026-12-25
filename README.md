@@ -10,7 +10,7 @@ It can run in **paper‑trading** mode for strategy testing or in **live** mode 
 Set `BINANCE_TESTNET=1` in the environment (or export it before running) to point spot/futures
 trading calls at Binance testnet (`testnet.binance.vision` / `testnet.binancefuture.com`)
 instead of mainnet. Testnet uses separate API keys (create them on the testnet site) and fake
-funds — use it to rehearse live mode end-to-end before touching real money. Historical-data
+funds — use it to rehearse live mode end-to-end before touching real money. Mainnet live mode additionally requires an explicit `BINANCE_LIVE_CONFIRM=1` environment variable or the bot refuses to start. Historical-data
 scripts (`backtest.py`, `generate_dataset.py`, `ai_backtest.py`) always read mainnet market
 data, with or without testnet.
 
