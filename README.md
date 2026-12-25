@@ -93,7 +93,7 @@ Fetch recent candle history via REST to seed indicators.
 Open a WebSocket to receive live candle closes.
 Maintain a rolling list of closing prices.
 Compute RSI (14‑period), MACD (12‑26‑9), and SMA50 on each new close.
-Entry: AI model signal if a trained model (`<symbol>_model.pkl`) is present, otherwise RSI < 30 AND SMA50 rising → BUY.
+Entry: AI model signal if a trained model (`<symbol>_model.pkl`) is present, otherwise RSI crossing back above 30 with SMA50 rising → BUY (`ENTRY_CONFIRM_RSI_CROSS`).
 Exit: If Stop‑Loss hit OR Take‑Profit hit OR RSI > 70 OR Trailing Stop hit → SELL.
 In paper mode, simulate fills using the current order‑book depth snapshot.
 Log every trade to trades.db and print a concise summary to stdout.
