@@ -15,13 +15,15 @@ PROJECT_ROOT = os.path.abspath(os.path.dirname(__file__))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+import config
+
 
 def start_kline_ws(symbol: str, interval: str, callback: Callable) -> None:
     """
     Poll Binance REST API for new candles.
     Calls callback(open_time, o, h, l, c, v, is_closed) when a new candle closes.
     """
-    ws_url = f"https://api.binance.com/api/v3/klines?symbol={symbol.upper()}&interval={interval}&limit=2"
+    ws_url = f"{config.SPOT_BASE_URL}/api/v3/klines?symbol={symbol.upper()}&interval={interval}&limit=2"
 
     def _poller():
         last_open_time = 0
@@ -48,9 +50,9 @@ def start_kline_ws(symbol: str, interval: str, callback: Callable) -> None:
                     time.sleep(poll_every)
                     continue
 
-                # data[-1] = current forming candle, data[-2] = last closed candle
-                # Check the most recent CLOSED candle
-                for kline in data:
+                # data[-1] = current forming (unclosed) candle — never fire it as closed.
+                # Only candles before the last entry are closed.
+                for kline in data[:-1]:
                     open_time = int(kline[0])
                     o = float(kline[1])
                     h = float(kline[2])
@@ -90,6 +92,8 @@ def _parse_interval_to_seconds(interval: str) -> int:
             return num * 3600
         elif unit == 'd':
             return num * 86400
+        elif unit == 'w':
+            return num * 604800
     except (ValueError, IndexError):
         pass
     return 900  # Default 15 minutes
@@ -98,12 +102,12 @@ def _parse_interval_to_seconds(interval: str) -> int:
 def fetch_latest_kline(symbol: str, interval: str,
                        api_key: str, secret: str) -> Tuple[int, float, float, float, float, float, bool]:
     """Retrieve the most recent kline via Binance REST API."""
-    url = f"https://api.binance.com/api/v3/klines?symbol={symbol.upper()}&interval={interval}&limit=1"
-    response = subprocess.run(["curl", "-s", url], capture_output=True, text=True).stdout
+    url = f"{config.SPOT_BASE_URL}/api/v3/klines?symbol={symbol.upper()}&interval={interval}&limit=2"
+    response = subprocess.run(["curl", "-s", "--max-time", "10", url], capture_output=True, text=True).stdout
     data = json.loads(response)
     if not isinstance(data, list) or not data:
         raise ValueError("Empty kline data")
-    kline = data[0]
+    kline = data[-2] if len(data) >= 2 else data[-1]  # last CLOSED candle, not the forming one
     return (int(kline[0]), float(kline[1]), float(kline[2]),
             float(kline[3]), float(kline[4]), float(kline[5]), True)
 
