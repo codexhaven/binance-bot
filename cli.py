@@ -103,6 +103,10 @@ class Position:
             new_sl = self.highest_since_entry * (1 - config.TRAILING_STOP_PCT)
             if new_sl > self.stop_loss:
                 self.stop_loss = new_sl
+        if getattr(config, "USE_BREAKEVEN_STOP", False) and self.highest_since_entry >= self.entry_price * (1 + config.BREAKEVEN_AT_PCT):
+            be_stop = self.entry_price * (1 + config.TRADING_FEE_PCT)
+            if be_stop > self.stop_loss:
+                self.stop_loss = be_stop
 
     def check_exit(self, current_price: float, rsi: float) -> Optional[str]:
         if not self.in_position:
@@ -357,6 +361,7 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
     except Exception as e:
         print(f"[INFO] No saved position to restore: {e}")
     last_trade_ts = 0
+    prev_rsi = None
     price_q: queue.Queue = queue.Queue(maxsize=10)
     candle_cb = candle_callback_factory(price_q)
     try:
@@ -466,6 +471,8 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
         except Exception as e:
             print(f"[WARN] Indicator error: {e}", file=sys.stderr)
             continue
+        prev_rsi_entry = prev_rsi
+        prev_rsi = rsi
         sma_val = calc_sma(recent_closes, config.TREND_SMA_PERIOD) if config.USE_TREND_FILTER else 0
         uptrend = is_uptrend(recent_closes, config.TREND_SMA_PERIOD, config.TREND_SLOPE_LOOKBACK) if config.USE_TREND_FILTER else True
         if config.LOG_STATUS_EVERY_TICK:
@@ -527,7 +534,12 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                 # RSI + trend strategy (same signal as backtest.py)
                 if get_ai_predictor(symbol).trees:
                     continue
-                if rsi >= config.RSI_OVERSOLD:
+                if getattr(config, "ENTRY_CONFIRM_RSI_CROSS", False):
+                    if not (prev_rsi_entry is not None and prev_rsi_entry < config.RSI_OVERSOLD <= rsi):
+                        continue
+                elif rsi >= config.RSI_OVERSOLD:
+                    continue
+                if getattr(config, "ENTRY_REQUIRE_MACD_POS", False) and macd_hist <= 0:
                     continue
                 signal = "BUY"
                 reason = "RSI SIGNAL (no AI model)"
