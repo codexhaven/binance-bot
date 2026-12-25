@@ -16,3 +16,5 @@
 - [2026-12-25] indicator.py: flat prices now RSI 50 instead of 100
 - [2026-12-25] config.py: BINANCE_TESTNET=1 switch (Spot/Futures base URLs); trading paths use config URLs
 - [2026-12-25] README.md: sync default values with config.py, document testnet + AI/RSI entry behaviour
+- [2026-12-25] backtest.py: paginate candle fetches beyond Binance 1000-candle limit
+- [2026-12-25] config.py: tune RSI_OVERSOLD 40->30, TRAILING_STOP_PCT 1.5%->3.0% after large-backtest sweep (still negative expectancy on BTC/ETH 15m — paper only)
