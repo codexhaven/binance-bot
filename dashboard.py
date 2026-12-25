@@ -12,6 +12,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 import config
+import paper_account
 
 DB_PATH = os.path.join(PROJECT_ROOT, config.DB_PATH)
 CSV_PATH = os.path.join(PROJECT_ROOT, config.CSV_PATH)
@@ -45,6 +46,9 @@ def show_dashboard():
 
     if not trades:
         print("\n  No trades recorded yet.")
+        fake_balance = paper_account.get_balance()
+        if fake_balance is not None:
+            print(f"  Practice (fake) balance: {fake_balance:.2f} USDT (manage with paper_account.py)")
         conn.close()
         return
 
@@ -58,6 +62,9 @@ def show_dashboard():
     print(f"\n  Total trades: {total_trades} ({buys} buys, {sells} sells)")
     print(f"  Total fees paid: {total_fee:.4f} USDT")
     print(f"  Total realized PnL: {total_pnl:+.2f} USDT")
+    fake_balance = paper_account.get_balance()
+    if fake_balance is not None:
+        print(f"  Practice (fake) balance: {fake_balance:.2f} USDT (manage with paper_account.py)")
 
     print(f"\n  {'Time':<20} {'Side':<6} {'Symbol':<10} {'Qty':>12} {'Price':>10} {'Fee':>8} {'PnL':>10} {'Mode':<6}")
     print("-" * 90)
