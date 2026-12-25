@@ -162,7 +162,7 @@ class AIPredictor:
                 data = pickle.load(f)
             self.trees = data['trees']
             self.features = data['features']
-            self.threshold = getattr(config, "AI_THRESHOLD", data.get('threshold', 0.80))
+            self.threshold = data.get('threshold', getattr(config, "AI_THRESHOLD", 0.80))
             self._loaded = True
             print(f"[AI] ✅ Loaded {self.symbol} model ({len(self.trees)} trees, threshold: {self.threshold*100:.0f}%)")
         except Exception as e:
