@@ -24,3 +24,4 @@
 - [2026-12-25] train_model.py: chronological split (was random shuffle = time-series leakage); threshold selected on validation slice, test touched once
 - [2026-12-25] ai_predictor.py: saved model threshold now takes precedence over config.AI_THRESHOLD
 - [2026-12-25] backtest.py/config.py: ENTRY_MODE=ai|rsi in the unified backtester (identical sizing/exits/fees). Walk-forward check 2026-12-25: AI trained on older data lost -241 USDT vs RSI +37 on the same untouched 3000-candle BTCUSDT 15m segment — no proven AI edge; ai_backtest.py's uncapped sizing inflates its ROI, do not compare directly
+- [2026-12-25] cli.py/config.py: paper-mode short entries (EMA cross-down, ALLOW_SHORT) with side-aware Position SL/TP/trailing/exit logic and short PnL accounting; live spot still refuses shorts (futures testnet routing is the next step)
