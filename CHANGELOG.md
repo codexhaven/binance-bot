@@ -26,3 +26,4 @@
 - [2026-12-25] backtest.py/config.py: ENTRY_MODE=ai|rsi in the unified backtester (identical sizing/exits/fees). Walk-forward check 2026-12-25: AI trained on older data lost -241 USDT vs RSI +37 on the same untouched 3000-candle BTCUSDT 15m segment — no proven AI edge; ai_backtest.py's uncapped sizing inflates its ROI, do not compare directly
 - [2026-12-25] cli.py/config.py: paper-mode short entries (EMA cross-down, ALLOW_SHORT) with side-aware Position SL/TP/trailing/exit logic and short PnL accounting; live spot still refuses shorts (futures testnet routing is the next step)
 - [2026-12-25] order_engine.py/cli.py/config.py: futures market-order routing (USE_FUTURES=1), futures balance endpoint, live shorts gated to futures (spot live refuses at startup); ALLOW_SHORT/USE_FUTURES overridable via env
+- [2026-12-25] dashboard_server.py (new): local web dashboard on 127.0.0.1:8765 (stdlib http.server, read-only, loopback-only guard)
