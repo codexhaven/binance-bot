@@ -16,6 +16,7 @@ Safety model:
 """
 import argparse
 import html
+import re
 import json
 import os
 import secrets
@@ -34,7 +35,10 @@ if PROJECT_ROOT not in sys.path:
 
 import config
 import paper_account
-from trade_logger import DB_PATH, export_csv
+from trade_logger import DB_PATH, export_csv, init_db, log_trade
+from order_engine import place_market_order, place_market_futures_order, _format_quantity
+from paper_trader import simulate_market_fill
+from risk_manager import calculate_sl_tp
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 TOKEN = secrets.token_urlsafe(32)
@@ -333,6 +337,8 @@ form.inline { display: inline-block; margin: 4px 8px 4px 0; }
 pre { background: #070a0f; border: 1px solid #1e293b; border-radius: 10px; padding: 12px; overflow: auto; font-size: 12px; max-height: 300px; }
 .flash { background: #10251a; border: 1px solid #166534; border-radius: 10px; padding: 12px 16px; margin: 14px 0; }
 .chart { width: 100%; height: auto; display: block; }
+.view { display: none; } .view.active { display: block; }
+.side nav a.nav-active { background: #16202f; color: #fff; }
 @media (max-width: 760px) {
   .app { flex-direction: column; }
   .side { width: auto; flex: none; height: auto; position: static; flex-direction: row; flex-wrap: wrap; align-items: center; }
@@ -412,9 +418,119 @@ def _candles_svg(candles, trades):
     return "".join(parts)
 
 
+
+def _fetch_ticker(symbol, testnet=False):
+    base = "https://testnet.binance.vision" if testnet else config.SPOT_BASE_URL
+    url = f"{base}/api/v3/ticker/price?symbol={symbol}"
+    try:
+        r = subprocess.run(["curl", "-s", "--max-time", "10", url],
+                           capture_output=True, text=True, timeout=15)
+        return float(json.loads(r.stdout)["price"])
+    except Exception:
+        return 0.0
+
+
+def _manual_trade(symbol, side, amount, mode, use_futures):
+    symbol = (symbol or "").upper()
+    if not re.fullmatch(r"[A-Z0-9]{3,20}", symbol):
+        return f"bad symbol: {symbol}"
+    if side not in ("BUY", "SELL"):
+        return "bad side (BUY or SELL)"
+    if not amount or amount <= 0:
+        return "amount must be positive"
+    testnet = (mode == "testnet")
+    price = _fetch_ticker(symbol, testnet=testnet)
+    if price <= 0:
+        return "could not fetch live price — no order placed"
+    if mode == "paper":
+        init_db()
+        acct = paper_account.ensure_account()
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM positions WHERE symbol = ?", (symbol,)).fetchone()
+        ts = int(time.time() * 1000)
+        try:
+            if side == "BUY":
+                if row:
+                    return f"already have an open position for {symbol} — SELL (close) it first"
+                try:
+                    qty = float(_format_quantity(amount / price, config.STEP_SIZE))
+                except Exception as e:
+                    return f"quantity formatting failed: {e}"
+                if qty <= 0:
+                    return "amount too small for one step size — no order placed"
+                cost = qty * price
+                fee = cost * config.TRADING_FEE_PCT
+                if cost + fee > acct["balance"]:
+                    return f"amount exceeds fake balance ({acct['balance']:.2f} USDT)"
+                depth = json.dumps({"bids": [[price, qty]], "asks": [[price, qty]]})
+                fill = simulate_market_fill(symbol, side, qty, depth) or price
+                levels = calculate_sl_tp(fill, "BUY", config.STOP_LOSS_PCT, config.TAKE_PROFIT_PCT)
+                paper_account.set_balance(acct["balance"] - cost - fee)
+                log_trade(ts=ts, symbol=symbol, side="BUY", qty=qty, price=fill, fee=fee,
+                          fee_asset="USDT", realized_pnl=0.0, mode="paper", order_id=f"manual-{ts}")
+                conn.execute(
+                    "INSERT INTO positions (symbol, qty, entry_price, stop_loss, take_profit, opened_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (symbol, qty, fill, levels["sl"], levels["tp"], ts))
+                conn.commit()
+                return f"PAPER BUY filled: {qty} {symbol} @ {fill:.2f} (fake {amount:.2f} USDT, fee {fee:.4f})"
+            else:
+                if not row:
+                    return f"no open long position for {symbol} to sell/close"
+                qty = float(row["qty"]); entry = float(row["entry_price"])
+                proceeds = qty * price
+                fee = proceeds * config.TRADING_FEE_PCT
+                pnl = proceeds - fee - entry * qty * (1 + config.TRADING_FEE_PCT)
+                paper_account.set_balance(acct["balance"] + proceeds - fee)
+                log_trade(ts=ts, symbol=symbol, side="SELL", qty=qty, price=price, fee=fee,
+                          fee_asset="USDT", realized_pnl=pnl, mode="paper", order_id=f"manual-{ts}")
+                conn.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
+                conn.commit()
+                return f"PAPER SELL closed: {qty:.6f} {symbol} @ {price:.2f} PnL {pnl:+.2f} USDT (fake)"
+        finally:
+            conn.close()
+    # --- testnet real order (fake funds) ---
+    if not _keys_configured():
+        return "testnet manual order needs API keys — save testnet keys in Settings first"
+    v = _env_values()
+    key = v.get("BINANCE_API_KEY", "")
+    sec = v.get("BINANCE_SECRET") or v.get("BINANCE_API_SECRET", "")
+    try:
+        qty = float(_format_quantity(amount / price, config.STEP_SIZE))
+    except Exception as e:
+        return f"quantity formatting failed: {e}"
+    if qty <= 0:
+        return "amount too small for one step size — no order placed"
+    orig = (config.SPOT_BASE_URL, config.FUTURES_BASE_URL)
+    try:
+        config.SPOT_BASE_URL = "https://testnet.binance.vision"
+        config.FUTURES_BASE_URL = "https://testnet.binancefuture.com"
+        if use_futures:
+            resp = place_market_futures_order(symbol, side, qty, key, sec, step_size=config.STEP_SIZE)
+        else:
+            resp = place_market_order(symbol, side, qty, key, sec, step_size=config.STEP_SIZE)
+    finally:
+        config.SPOT_BASE_URL, config.FUTURES_BASE_URL = orig
+    if isinstance(resp, dict) and resp.get("code"):
+        return f"testnet order rejected: {resp.get('msg')}"
+    fills = resp.get("fills", []) if isinstance(resp, dict) else []
+    if fills:
+        tq = sum(float(f["qty"]) for f in fills)
+        avg = sum(float(f["price"]) * float(f["qty"]) for f in fills) / tq if tq else price
+        fee = sum(float(f.get("commission", 0)) for f in fills)
+    else:
+        avg, fee = price, 0.0
+    oid = str(resp.get("orderId", "manual")) if isinstance(resp, dict) else "manual"
+    try:
+        init_db()
+        log_trade(ts=int(time.time() * 1000), symbol=symbol, side=side, qty=qty, price=avg,
+                  fee=fee, fee_asset="USDT", realized_pnl=0.0, mode="live", order_id=oid)
+    except Exception:
+        pass
+    return f"TESTNET {side} filled: {qty} {symbol} @ {avg:.2f} (order {oid}, fake funds)"
+
+
 def render_page() -> bytes:
-    s = _load_stats()
-    fake_balance = paper_account.get_balance()
     state = _load_state()
     pref_symbol = state.get("symbol", "BTCUSDT")
     pref_interval = state.get("interval", "1h")
@@ -424,6 +540,8 @@ def render_page() -> bytes:
             f"<option value='{i}'{' selected' if i == selected else ''}>{i}</option>" for i in INTERVALS)
     interval_opts = _opts(pref_interval)
     _run = BOT if BOT.get("symbol") else (state.get("last_run") or {})
+    s = _load_stats()
+    fake_balance = paper_account.get_balance()
     fake_html = f"{fake_balance:.2f} USDT" if fake_balance is not None else "—"
     pid = bot_pid()
     if pid:
@@ -448,8 +566,7 @@ def render_page() -> bytes:
                 f"<td>{html.escape(str(r['order_id']))}</td></tr>"
             )
     else:
-        body_rows = "<tr><td colspan='9' class='empty'>No trades recorded yet — start the paper bot and trades will appear here.</td></tr>"
-    interval_opts = _opts(pref_interval)
+        body_rows = "<tr><td colspan='9' class='empty'>No trades recorded yet — place a paper trade or start the bot and trades will appear here.</td></tr>"
     bt_out = ("⏳ running: " + html.escape(BACKTEST_JOB["label"])) if BACKTEST_JOB["running"] else html.escape(BACKTEST_JOB["output"] or "(no backtest run yet)")
     mode_html = f" · mode: <b>{html.escape(_run.get('mode', ''))}</b>" if _run.get("mode") else ""
     flash_html = f'<div class="flash">{html.escape(FLASH)}</div>' if FLASH else ""
@@ -472,23 +589,26 @@ def render_page() -> bytes:
         live_html = f"<b>{_last:.2f}</b> <span class='{_chg_cls}'>{_chg:+.2f}% over window</span> · {html.escape(pos_html)}"
     else:
         live_html = "<span class='note'>live price unavailable</span>"
+    saved_prefs = (f"{html.escape(str(state.get('symbol', 'BTCUSDT')))} · "
+                   f"{html.escape(str(state.get('interval', '1h')))} · "
+                   f"{html.escape(str(state.get('mode', 'paper')))}"
+                   + (" · shorts on" if state.get("allow_short") else "")
+                   + (" · futures on" if state.get("use_futures") else ""))
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="10">
 <title>Binance Bot Dashboard</title>
 <style>{CSS}</style></head><body>
 <div class="app">
   <aside class="side">
     <div class="brand">🤖 Binance Bot</div>
     <nav>
-      <a href="#overview">📊 Overview</a>
-      <a href="#live">📈 Live chart</a>
-      <a href="#control">🎛️ Control</a>
-      <a href="#settings">🔐 Settings</a>
-      <a href="#backtest">🧪 Backtest</a>
-      <a href="#trades">📑 Trades</a>
-      <a href="#log">📋 Log</a>
+      <a href="#overview" data-view="overview">📊 Overview</a>
+      <a href="#trade" data-view="trade">🎛️ Trade</a>
+      <a href="#backtest" data-view="backtest">🧪 Backtest</a>
+      <a href="#trades" data-view="trades">📑 Trades</a>
+      <a href="#log" data-view="log">📋 Log</a>
+      <a href="#settings" data-view="settings">🔐 Settings</a>
     </nav>
     <div class="sidefoot">
       <div>{html.escape(status)}{mode_html}</div>
@@ -496,25 +616,44 @@ def render_page() -> bytes:
     </div>
   </aside>
   <main>
-    <div class="topbar"><h1>Overview</h1><span class="pill {pill_cls}">{html.escape(status)}</span></div>
+    <div class="topbar"><h1 id="page-title">Overview</h1><span class="pill {pill_cls}">{html.escape(status)}</span></div>
     {flash_html}
-    <section id="overview" class="cards">
-      <div class="card"><div class="label">Practice (fake) balance</div><div class="value">{fake_html}</div><div class="sub">paper account · persists in trades.db</div></div>
-      <div class="card"><div class="label">Realized PnL</div><div class="value">{s['pnl']:+.2f}</div><div class="sub">USDT · last {s['trades']} trades</div>{spark}</div>
-      <div class="card"><div class="label">Trades</div><div class="value">{s['trades']}</div><div class="sub">{s['buys']} buys / {s['sells']} sells</div></div>
-      <div class="card"><div class="label">Win rate</div><div class="value">{win_rate:.1f}%</div><div class="sub">{s.get('wins', 0)} winning trades</div></div>
-      <div class="card"><div class="label">Total fees</div><div class="value">{s['fees']:.4f}</div><div class="sub">USDT</div></div>
+
+    <section class="view" id="view-overview">
+      <div class="cards">
+        <div class="card"><div class="label">Practice (fake) balance</div><div class="value">{fake_html}</div><div class="sub">paper account · persists in trades.db</div></div>
+        <div class="card"><div class="label">Realized PnL</div><div class="value">{s['pnl']:+.2f}</div><div class="sub">USDT · last {s['trades']} trades</div>{spark}</div>
+        <div class="card"><div class="label">Trades</div><div class="value">{s['trades']}</div><div class="sub">{s['buys']} buys / {s['sells']} sells</div></div>
+        <div class="card"><div class="label">Win rate</div><div class="value">{win_rate:.1f}%</div><div class="sub">{s.get('wins', 0)} winning trades</div></div>
+        <div class="card"><div class="label">Total fees</div><div class="value">{s['fees']:.4f}</div><div class="sub">USDT</div></div>
+      </div>
+      <div class="panel">
+        <h2>📈 Live candles — {chart_symbol} {chart_interval} <span class="note">(Binance · ▲▼ your trades · dashed = last price)</span></h2>
+        <div class="topbar"><div>{live_html}</div></div>
+        {chart_svg}
+      </div>
     </section>
 
-    <section id="live" class="panel">
-      <h2>📈 Live candles — {chart_symbol} {chart_interval} <span class="note">(Binance · ▲▼ your trades · dashed = last price)</span></h2>
-      <div class="topbar"><div>{live_html}</div></div>
-      {chart_svg}
-    </section>
+    <section class="view" id="view-trade">
+      <div class="panel">
+        <h2>📈 Place a trade</h2>
+        <form method="post" action="/control/manual-trade">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <label>Symbol <input name="symbol" value="{pref_symbol}" size="10" pattern="[A-Za-z0-9]{{3,20}}" required></label>
+          <select name="side"><option value="BUY">BUY</option><option value="SELL">SELL / close long</option></select>
+          <label>Amount <input name="amount" type="number" step="any" min="0" placeholder="1000" size="9" required></label> USDT
+          <select name="mode">
+            <option value="paper" selected>paper (fake money)</option>
+            <option value="testnet">testnet (fake funds, real orders)</option>
+          </select>
+          <label><input type="checkbox" name="use_futures"> futures</label>
+          <button type="submit">Place manual order</button>
+        </form>
+        <p class="note">Paper BUY opens a tracked long position and debits your fake balance; paper SELL closes the whole long position for that symbol. Testnet orders go to Binance testnet with your saved keys. Mainnet manual orders are intentionally not offered here — terminal only, behind BINANCE_LIVE_CONFIRM=1.</p>
+      </div>
 
-    <div class="grid2">
-      <section id="control" class="panel">
-        <h2>🎛️ Control panel</h2>
+      <div class="panel">
+        <h2>🎛️ Bot control</h2>
         <form class="inline" id="start-form" method="post" action="/control/start">
           <input type="hidden" name="token" value="{TOKEN}">
           <input name="symbol" value="{pref_symbol}" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
@@ -538,10 +677,57 @@ def render_page() -> bytes:
           <button type="submit" class="grey">Ping Binance</button>
         </form>
         <a href="/export.csv"><button type="button" class="grey">⬇ Export CSV</button></a>
-        <p class="note">Mainnet also requires the server-side BINANCE_LIVE_CONFIRM guard inside cli.py. Shorts on live require Futures.</p>
-      </section>
+        <p class="note">Selections above auto-save and survive refresh/pages restarts. Saved: {saved_prefs}</p>
+      </div>
 
-      <section id="settings" class="panel">
+      <div class="panel">
+        <h2>💵 Fake money</h2>
+        <form class="inline" method="post" action="/control/deposit">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <input name="amount" type="number" step="any" min="0" placeholder="500" size="8" required>
+          <button type="submit">Deposit fake USDT</button>
+        </form>
+        <form class="inline" method="post" action="/control/reset">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <button type="submit" class="grey">Reset to starting balance</button>
+        </form>
+        <p class="note">Deposit/reset require the bot stopped. Current fake balance: <b>{fake_html}</b></p>
+      </div>
+    </section>
+
+    <section class="view" id="view-backtest">
+      <div class="panel">
+        <h2>🧪 Backtest</h2>
+        <form class="inline" method="post" action="/control/backtest">
+          <input type="hidden" name="token" value="{TOKEN}">
+          <input name="symbol" value="{pref_symbol}" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
+          <select name="interval">{interval_opts}</select>
+          <input name="count" type="number" value="1000" min="100" max="5000" step="100" style="width:80px">
+          <button type="submit" class="grey">Run backtest</button>
+        </form>
+        <pre>{bt_out}</pre>
+      </div>
+    </section>
+
+    <section class="view" id="view-trades">
+      <div class="panel">
+        <h2>📑 Trades</h2>
+        <table><thead><tr><th>Time</th><th>Side</th><th>Symbol</th><th style="text-align:right">Qty</th>
+        <th style="text-align:right">Price</th><th style="text-align:right">Fee</th>
+        <th style="text-align:right">PnL</th><th>Mode</th><th>Order ID</th></tr></thead>
+        <tbody>{body_rows}</tbody></table>
+      </div>
+    </section>
+
+    <section class="view" id="view-log">
+      <div class="panel">
+        <h2>📋 Bot log (tail)</h2>
+        <pre>{html.escape(_bot_log_tail())}</pre>
+      </div>
+    </section>
+
+    <section class="view" id="view-settings">
+      <div class="panel">
         <h2>🔐 Settings — API keys</h2>
         <p>API key: <b>{html.escape(_masked_key())}</b> · secret: <b>{'configured' if _keys_configured() else 'not set'}</b></p>
         <p class="note">Saved to <code>.env</code> on this device (0600), shown masked only. Use <b>testnet</b> keys from testnet.binance.vision until you mean real money. Never screenshot the filled form.</p>
@@ -555,54 +741,42 @@ def render_page() -> bytes:
           <input type="hidden" name="token" value="{TOKEN}">
           <button type="submit" class="stop">Remove keys</button>
         </form>
-        <h2 style="margin-top:18px">💵 Fake money</h2>
-        <form class="inline" method="post" action="/control/deposit">
-          <input type="hidden" name="token" value="{TOKEN}">
-          <input name="amount" type="number" step="any" min="0" placeholder="500" size="8" required>
-          <button type="submit">Deposit fake USDT</button>
-        </form>
-        <form class="inline" method="post" action="/control/reset">
-          <input type="hidden" name="token" value="{TOKEN}">
-          <button type="submit" class="grey">Reset to starting balance</button>
-        </form>
-        <p class="note">Deposit/reset require the bot stopped.</p>
-      </section>
-    </div>
-
-    <section id="backtest" class="panel">
-      <h2>🧪 Backtest</h2>
-      <form class="inline" method="post" action="/control/backtest">
-        <input type="hidden" name="token" value="{TOKEN}">
-        <input name="symbol" value="{pref_symbol}" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
-        <select name="interval">{interval_opts}</select>
-        <input name="count" type="number" value="1000" min="100" max="5000" step="100" style="width:80px">
-        <button type="submit" class="grey">Run backtest</button>
-      </form>
-      <pre>{bt_out}</pre>
-    </section>
-
-    <section id="trades" class="panel">
-      <h2>📑 Trades</h2>
-      <table><thead><tr><th>Time</th><th>Side</th><th>Symbol</th><th style="text-align:right">Qty</th>
-      <th style="text-align:right">Price</th><th style="text-align:right">Fee</th>
-      <th style="text-align:right">PnL</th><th>Mode</th><th>Order ID</th></tr></thead>
-      <tbody>{body_rows}</tbody></table>
-    </section>
-
-    <section id="log" class="panel">
-      <h2>📋 Bot log (tail)</h2>
-      <pre>{html.escape(_bot_log_tail())}</pre>
-      <p class="note">Auto-refreshes every 10s · localhost only · token-protected controls</p>
+      </div>
+      <div class="panel">
+        <h2>⚙️ Saved selections</h2>
+        <p>{saved_prefs}</p>
+        <p class="note">These persist across refreshes and dashboard restarts (dashboard_state.json, local only). The running bot's mode/symbol/interval are also saved when you press Start.</p>
+      </div>
     </section>
   </main>
 </div>
 <script>
-document.querySelectorAll('#start-form select, #start-form input').forEach(el => {{
-  el.addEventListener('change', () => {{
-    const fd = new FormData(document.getElementById('start-form'));
-    fetch('/control/prefs', {{method: 'POST', body: fd, keepalive: true}});
+(function() {{
+  const views = ['overview', 'trade', 'backtest', 'trades', 'log', 'settings'];
+  const titles = {{overview: 'Overview', trade: 'Trade', backtest: 'Backtest', trades: 'Trades', log: 'Log', settings: 'Settings'}};
+  function show(v) {{
+    if (!views.includes(v)) v = 'overview';
+    views.forEach(x => document.getElementById('view-' + x).classList.toggle('active', x === v));
+    document.querySelectorAll('.side nav a').forEach(a => a.classList.toggle('nav-active', a.dataset.view === v));
+    document.getElementById('page-title').textContent = titles[v];
+  }}
+  document.querySelectorAll('.side nav a').forEach(a => {{
+    a.addEventListener('click', e => {{ e.preventDefault(); location.hash = a.dataset.view; show(a.dataset.view); }});
   }});
-}});
+  window.addEventListener('hashchange', () => show(location.hash.slice(1)));
+  show(location.hash.slice(1));
+  document.querySelectorAll('#start-form select, #start-form input').forEach(el => {{
+    el.addEventListener('change', () => {{
+      const fd = new FormData(document.getElementById('start-form'));
+      fetch('/control/prefs', {{method: 'POST', body: fd, keepalive: true}});
+    }});
+  }});
+  setInterval(() => {{
+    const t = document.activeElement;
+    const typing = t && ['INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName);
+    if (!typing) location.reload();
+  }}, 10000);
+}})();
 </script>
 </body></html>"""
     return page.encode("utf-8")
@@ -693,6 +867,13 @@ class Handler(BaseHTTPRequestHandler):
                         target=_run_backtest_job, args=(symbol, interval, count), daemon=True
                     ).start()
                     FLASH = f"backtest started: {symbol} {interval} x{count} (page will update when done)"
+            elif path == "/control/manual-trade":
+                try:
+                    _amt = float(one("amount") or 0)
+                except ValueError:
+                    _amt = 0
+                FLASH = _manual_trade(one("symbol", "BTCUSDT").upper(), one("side", "BUY").upper(),
+                                      _amt, one("mode", "paper"), one("use_futures") == "on")
             elif path == "/control/prefs":
                 upd = {}
                 if one("symbol"):
