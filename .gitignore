@@ -5,3 +5,5 @@ trades.db
 trades_export.csv
 *_ai_log.txt
 .env
+bot.log
+bot.pid
