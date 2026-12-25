@@ -117,6 +117,24 @@ def _clear_keys():
             pass
 BACKTEST_JOB = {"running": False, "output": "", "label": ""}
 FLASH = ""
+STATE_FILE = os.path.join(PROJECT_ROOT, "dashboard_state.json")
+
+
+def _load_state():
+    try:
+        return json.loads(open(STATE_FILE).read())
+    except Exception:
+        return {}
+
+
+def _save_state(updates):
+    state = _load_state()
+    state.update(updates)
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=2)
+    os.replace(tmp, STATE_FILE)
+    return state
 
 
 # ---------------------------------------------------------------- bot mgmt
@@ -167,6 +185,10 @@ def start_bot(symbol, interval, allow_short, mode="paper", use_futures=False, co
     )
     BOT.update(proc=proc, symbol=symbol, interval=interval,
                started=time.strftime("%H:%M:%S"), allow_short=allow_short, mode=mode)
+    _save_state({"symbol": symbol, "interval": interval, "mode": mode,
+                 "allow_short": allow_short, "use_futures": use_futures,
+                 "last_run": {"symbol": symbol, "interval": interval, "mode": mode,
+                              "started": BOT["started"]}})
     with open(BOT_PIDFILE, "w") as f:
         f.write(str(proc.pid))
     label = {"paper": "paper", "testnet": "TESTNET live (fake funds)", "mainnet": "MAINNET LIVE (real money)"}[mode]
@@ -192,6 +214,7 @@ def stop_bot():
             pass
         time.sleep(2)
     BOT["proc"] = None
+    _save_state({"last_run": None})
     try:
         os.remove(BOT_PIDFILE)
     except OSError:
@@ -392,10 +415,19 @@ def _candles_svg(candles, trades):
 def render_page() -> bytes:
     s = _load_stats()
     fake_balance = paper_account.get_balance()
+    state = _load_state()
+    pref_symbol = state.get("symbol", "BTCUSDT")
+    pref_interval = state.get("interval", "1h")
+    pref_mode = state.get("mode", "paper")
+    def _opts(selected):
+        return "".join(
+            f"<option value='{i}'{' selected' if i == selected else ''}>{i}</option>" for i in INTERVALS)
+    interval_opts = _opts(pref_interval)
+    _run = BOT if BOT.get("symbol") else (state.get("last_run") or {})
     fake_html = f"{fake_balance:.2f} USDT" if fake_balance is not None else "—"
     pid = bot_pid()
     if pid:
-        status = f"🟢 running pid={pid} {BOT['symbol'] or ''} {BOT['interval'] or ''}".strip()
+        status = f"🟢 running pid={pid} {(_run.get('symbol') or '')} {(_run.get('interval') or '')}".strip()
         pill_cls = "on"
     else:
         status = "⚪ stopped"
@@ -417,13 +449,12 @@ def render_page() -> bytes:
             )
     else:
         body_rows = "<tr><td colspan='9' class='empty'>No trades recorded yet — start the paper bot and trades will appear here.</td></tr>"
-    interval_opts = "".join(
-        f"<option value='{i}'{' selected' if i == '1h' else ''}>{i}</option>" for i in INTERVALS)
+    interval_opts = _opts(pref_interval)
     bt_out = ("⏳ running: " + html.escape(BACKTEST_JOB["label"])) if BACKTEST_JOB["running"] else html.escape(BACKTEST_JOB["output"] or "(no backtest run yet)")
-    mode_html = f" · mode: <b>{html.escape(BOT['mode'])}</b>" if BOT.get("mode") else ""
+    mode_html = f" · mode: <b>{html.escape(_run.get('mode', ''))}</b>" if _run.get("mode") else ""
     flash_html = f'<div class="flash">{html.escape(FLASH)}</div>' if FLASH else ""
-    chart_symbol = BOT.get("symbol") or config.SYMBOL
-    chart_interval = BOT.get("interval") or config.INTERVAL
+    chart_symbol = (_run.get("symbol") if _run else None) or pref_symbol or config.SYMBOL
+    chart_interval = (_run.get("interval") if _run else None) or pref_interval or config.INTERVAL
     candles = _fetch_candles(chart_symbol, chart_interval, 60)
     chart_svg = _candles_svg(candles, s["rows"])
     if candles:
@@ -484,17 +515,17 @@ def render_page() -> bytes:
     <div class="grid2">
       <section id="control" class="panel">
         <h2>🎛️ Control panel</h2>
-        <form class="inline" method="post" action="/control/start">
+        <form class="inline" id="start-form" method="post" action="/control/start">
           <input type="hidden" name="token" value="{TOKEN}">
-          <input name="symbol" value="BTCUSDT" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
+          <input name="symbol" value="{pref_symbol}" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
           <select name="interval">{interval_opts}</select>
           <select name="mode">
-            <option value="paper" selected>paper (fake money)</option>
-            <option value="testnet">testnet live (fake funds)</option>
-            <option value="mainnet">⚠️ MAINNET live (real money)</option>
+            <option value="paper"{' selected' if pref_mode == 'paper' else ''}>paper (fake money)</option>
+            <option value="testnet"{' selected' if pref_mode == 'testnet' else ''}>testnet live (fake funds)</option>
+            <option value="mainnet"{' selected' if pref_mode == 'mainnet' else ''}>⚠️ MAINNET live (real money)</option>
           </select>
-          <label><input type="checkbox" name="allow_short"> allow shorts</label>
-          <label><input type="checkbox" name="use_futures"> futures</label>
+          <label><input type="checkbox" name="allow_short"{' checked' if state.get('allow_short') else ''}> allow shorts</label>
+          <label><input type="checkbox" name="use_futures"{' checked' if state.get('use_futures') else ''}> futures</label>
           <input name="confirm_live" placeholder="type LIVE for mainnet" size="18" autocomplete="off">
           <button type="submit">▶ Start bot</button>
         </form>
@@ -542,7 +573,7 @@ def render_page() -> bytes:
       <h2>🧪 Backtest</h2>
       <form class="inline" method="post" action="/control/backtest">
         <input type="hidden" name="token" value="{TOKEN}">
-        <input name="symbol" value="BTCUSDT" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
+        <input name="symbol" value="{pref_symbol}" size="10" pattern="[A-Za-z0-9]{{3,20}}" required>
         <select name="interval">{interval_opts}</select>
         <input name="count" type="number" value="1000" min="100" max="5000" step="100" style="width:80px">
         <button type="submit" class="grey">Run backtest</button>
@@ -565,6 +596,14 @@ def render_page() -> bytes:
     </section>
   </main>
 </div>
+<script>
+document.querySelectorAll('#start-form select, #start-form input').forEach(el => {{
+  el.addEventListener('change', () => {{
+    const fd = new FormData(document.getElementById('start-form'));
+    fetch('/control/prefs', {{method: 'POST', body: fd, keepalive: true}});
+  }});
+}});
+</script>
 </body></html>"""
     return page.encode("utf-8")
 
@@ -654,6 +693,19 @@ class Handler(BaseHTTPRequestHandler):
                         target=_run_backtest_job, args=(symbol, interval, count), daemon=True
                     ).start()
                     FLASH = f"backtest started: {symbol} {interval} x{count} (page will update when done)"
+            elif path == "/control/prefs":
+                upd = {}
+                if one("symbol"):
+                    upd["symbol"] = one("symbol").upper()
+                if one("interval") in INTERVALS:
+                    upd["interval"] = one("interval")
+                if one("mode") in ("paper", "testnet", "mainnet"):
+                    upd["mode"] = one("mode")
+                upd["allow_short"] = one("allow_short") == "on"
+                upd["use_futures"] = one("use_futures") == "on"
+                _save_state(upd)
+                self._send(204, b"")
+                return
             else:
                 self._send(404, b"not found", "text/plain")
                 return
