@@ -88,7 +88,11 @@ results accumulate. Manage it anytime with:
     python3 paper_account.py status          # show fake balance
     python3 paper_account.py deposit 500     # add fake funds
     python3 paper_account.py reset           # back to the starting fake balance
-No API keys are needed to practice. The bot will:
+No API keys are needed to practice.
+Short side (paper): set `ALLOW_SHORT = True` in config.py and paper mode will also
+enter EMA20/EMA50 cross-down shorts (sell weakness/red momentum) with mirrored
+stop-loss/take-profit/trailing. Live spot trading refuses shorts (spot cannot
+short); live shorting requires futures routing on testnet first. The bot will:
 Fetch recent candle history via REST to seed indicators.
 Open a WebSocket to receive live candle closes.
 Maintain a rolling list of closing prices.
