@@ -16,6 +16,7 @@ Safety model:
 """
 import argparse
 import html
+import json
 import os
 import secrets
 import signal
@@ -308,6 +309,7 @@ input, select { background: #0b1220; color: #e6edf3; border: 1px solid #263449; 
 form.inline { display: inline-block; margin: 4px 8px 4px 0; }
 pre { background: #070a0f; border: 1px solid #1e293b; border-radius: 10px; padding: 12px; overflow: auto; font-size: 12px; max-height: 300px; }
 .flash { background: #10251a; border: 1px solid #166534; border-radius: 10px; padding: 12px 16px; margin: 14px 0; }
+.chart { width: 100%; height: auto; display: block; }
 @media (max-width: 760px) {
   .app { flex-direction: column; }
   .side { width: auto; flex: none; height: auto; position: static; flex-direction: row; flex-wrap: wrap; align-items: center; }
@@ -316,6 +318,75 @@ pre { background: #070a0f; border: 1px solid #1e293b; border-radius: 10px; paddi
   main { padding: 14px 12px 32px; }
 }
 """
+
+
+
+def _fetch_candles(symbol, interval, limit=60):
+    url = f"{config.SPOT_BASE_URL}/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}"
+    try:
+        r = subprocess.run(["curl", "-s", "--max-time", "10", url],
+                           capture_output=True, text=True, timeout=15)
+        data = json.loads(r.stdout)
+        if isinstance(data, list) and data:
+            return data
+    except Exception:
+        pass
+    return []
+
+
+def _open_position():
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT symbol, qty, entry_price, stop_loss, take_profit, opened_at FROM positions LIMIT 1"
+        ).fetchone()
+        conn.close()
+        return dict(row) if row else None
+    except Exception:
+        return None
+
+
+def _candles_svg(candles, trades):
+    if not candles:
+        return "<p class='note'>Could not fetch candles right now (network/Binance unreachable). This chart is read-only market data — the bot itself is unaffected.</p>"
+    import bisect
+    W, H, pad = 860, 250, 10
+    lows = [float(c[3]) for c in candles]
+    highs = [float(c[2]) for c in candles]
+    lo, hi = min(lows), max(highs)
+    rng = (hi - lo) or 1
+    lo -= rng * 0.05; hi += rng * 0.05; rng = hi - lo
+    def Y(price):
+        return pad + (hi - price) / rng * (H - 2 * pad)
+    step = (W - 2 * pad) / len(candles)
+    body_w = max(2.0, step * 0.65)
+    parts = [f"<svg class='chart' viewBox='0 0 {W} {H}' preserveAspectRatio='none'>"]
+    last = float(candles[-1][4]); ly = Y(last)
+    parts.append(f"<line x1='{pad}' y1='{ly:.1f}' x2='{W-pad}' y2='{ly:.1f}' stroke='#f59e0b' stroke-dasharray='5 4' stroke-width='1'/>")
+    opens = [int(c[0]) for c in candles]
+    for i, c in enumerate(candles):
+        o, h, l, cl = float(c[1]), float(c[2]), float(c[3]), float(c[4])
+        x = pad + i * step + step / 2
+        col = "#22c55e" if cl >= o else "#ef4444"
+        parts.append(f"<line x1='{x:.1f}' y1='{Y(h):.1f}' x2='{x:.1f}' y2='{Y(l):.1f}' stroke='{col}' stroke-width='1'/>")
+        y1, y2 = Y(max(o, cl)), Y(min(o, cl))
+        parts.append(f"<rect x='{x - body_w / 2:.1f}' y='{y1:.1f}' width='{body_w:.1f}' height='{max(1.0, y2 - y1):.1f}' fill='{col}'/>")
+    for r in trades:
+        try:
+            j = bisect.bisect_right(opens, int(r["ts"])) - 1
+        except Exception:
+            continue
+        if 0 <= j < len(candles):
+            x = pad + j * step + step / 2
+            is_buy = str(r["side"]) == "BUY"
+            y = (Y(float(candles[j][3])) + 10) if is_buy else (Y(float(candles[j][2])) - 10)
+            col = "#22c55e" if is_buy else "#ef4444"
+            pts = (f"{x:.1f},{y - 6:.1f} {x - 6:.1f},{y + 4:.1f} {x + 6:.1f},{y + 4:.1f}" if is_buy
+                   else f"{x:.1f},{y + 6:.1f} {x - 6:.1f},{y - 4:.1f} {x + 6:.1f},{y - 4:.1f}")
+            parts.append(f"<polygon points='{pts}' fill='{col}'/>")
+    parts.append("</svg>")
+    return "".join(parts)
 
 
 def render_page() -> bytes:
@@ -351,6 +422,25 @@ def render_page() -> bytes:
     bt_out = ("⏳ running: " + html.escape(BACKTEST_JOB["label"])) if BACKTEST_JOB["running"] else html.escape(BACKTEST_JOB["output"] or "(no backtest run yet)")
     mode_html = f" · mode: <b>{html.escape(BOT['mode'])}</b>" if BOT.get("mode") else ""
     flash_html = f'<div class="flash">{html.escape(FLASH)}</div>' if FLASH else ""
+    chart_symbol = BOT.get("symbol") or config.SYMBOL
+    chart_interval = BOT.get("interval") or config.INTERVAL
+    candles = _fetch_candles(chart_symbol, chart_interval, 60)
+    chart_svg = _candles_svg(candles, s["rows"])
+    if candles:
+        _last = float(candles[-1][4]); _first = float(candles[0][4])
+        _chg = (_last - _first) / _first * 100 if _first else 0.0
+        _chg_cls = "pos" if _chg >= 0 else "neg"
+        _pos = _open_position()
+        if _pos:
+            _u = (_last - _pos["entry_price"]) * _pos["qty"]
+            pos_html = (f"Open position: {html.escape(str(_pos['symbol']))} qty={_pos['qty']:.6f} "
+                        f"entry={_pos['entry_price']:.2f} SL={_pos['stop_loss']:.2f} TP={_pos['take_profit']:.2f} "
+                        f"unrealized≈{_u:+.2f} USDT (long formula)")
+        else:
+            pos_html = "No open position in DB"
+        live_html = f"<b>{_last:.2f}</b> <span class='{_chg_cls}'>{_chg:+.2f}% over window</span> · {html.escape(pos_html)}"
+    else:
+        live_html = "<span class='note'>live price unavailable</span>"
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -362,6 +452,7 @@ def render_page() -> bytes:
     <div class="brand">🤖 Binance Bot</div>
     <nav>
       <a href="#overview">📊 Overview</a>
+      <a href="#live">📈 Live chart</a>
       <a href="#control">🎛️ Control</a>
       <a href="#settings">🔐 Settings</a>
       <a href="#backtest">🧪 Backtest</a>
@@ -382,6 +473,12 @@ def render_page() -> bytes:
       <div class="card"><div class="label">Trades</div><div class="value">{s['trades']}</div><div class="sub">{s['buys']} buys / {s['sells']} sells</div></div>
       <div class="card"><div class="label">Win rate</div><div class="value">{win_rate:.1f}%</div><div class="sub">{s.get('wins', 0)} winning trades</div></div>
       <div class="card"><div class="label">Total fees</div><div class="value">{s['fees']:.4f}</div><div class="sub">USDT</div></div>
+    </section>
+
+    <section id="live" class="panel">
+      <h2>📈 Live candles — {chart_symbol} {chart_interval} <span class="note">(Binance · ▲▼ your trades · dashed = last price)</span></h2>
+      <div class="topbar"><div>{live_html}</div></div>
+      {chart_svg}
     </section>
 
     <div class="grid2">
