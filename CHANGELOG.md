@@ -7,3 +7,12 @@
 - [2026-07-06 05:07] paper_trader.py
 - [2026-07-06 05:11] cli.py
 - [2026-07-06 05:15] README.md
+- [2026-12-25] api_client.py: accept dict or query-string params (fixes all string-payload callers), add curl --max-time 15
+- [2026-12-25] order_engine.py/risk_manager.py/paper_trader.py: fix broken curl_get/curl_post call sites (dict params); futures stop-price tick formatting; BINANCE_API_SECRET fallback
+- [2026-12-25] risk_manager.py: true risk-based position sizing (risk $ / stop distance), capped at balance, no min-notional ceil-up past balance
+- [2026-12-25] trade_logger.py: create positions table in init_db (restore path previously always failed); honour config DB_PATH
+- [2026-12-25] cli.py: RSI+trend fallback entry when no AI model is trained (live bot could never buy before); API keys only from .env/env (argv keys refused); paper mode no longer requires keys; use shared DB path
+- [2026-12-25] kline_stream.py: only fire callbacks for closed candles (forming candle was mislabelled closed)
+- [2026-12-25] indicator.py: flat prices now RSI 50 instead of 100
+- [2026-12-25] config.py: BINANCE_TESTNET=1 switch (Spot/Futures base URLs); trading paths use config URLs
+- [2026-12-25] README.md: sync default values with config.py, document testnet + AI/RSI entry behaviour
