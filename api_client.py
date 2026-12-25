@@ -29,6 +29,18 @@ def _sign(query_string: str, secret: str) -> str:
     return hmac.new(secret.encode(), query_string.encode(), hashlib.sha256).hexdigest()
 
 
+def _normalize_params(params) -> Dict[str, str]:
+    """Accept a dict or a URL-encoded query string; always return a dict."""
+    if params is None:
+        raise ValueError("params must be a dictionary or query string, not None")
+    if isinstance(params, dict):
+        return {str(k): str(v) for k, v in params.items()}
+    if isinstance(params, str):
+        parsed = urllib.parse.parse_qs(params, keep_blank_values=True)
+        return {k: vals[0] for k, vals in parsed.items()}
+    raise TypeError("params must be a dict or query string")
+
+
 def _run_curl(command: list) -> str:
     """
     Execute a curl command and return stdout as a decoded string.
@@ -91,7 +103,7 @@ def curl_get(
         timestamp = int(time.time() * 1000)
 
     # Add required timestamp
-    query = dict(params)  # shallow copy to avoid mutating caller data
+    query = _normalize_params(params)  # copy to avoid mutating caller data
     query["timestamp"] = str(timestamp)
 
     # Build query string for signature
@@ -105,6 +117,7 @@ def curl_get(
     cmd = [
         "curl",
         "-s",
+        "--max-time", "15",
         "-H",
         f"X-MBX-APIKEY: {api_key}",
         url,
@@ -116,7 +129,7 @@ def curl_post(
     base_url: str,
     api_key: str,
     secret: str,
-    payload: Dict[str, str],
+    payload,
     timestamp: int | None = None,
 ) -> str:
     """
@@ -157,11 +170,12 @@ def curl_post(
     url = f"{base_url}?{query_string}&signature={signature}"
 
     # Encode payload for curl -d; handle empty payload gracefully
-    data = urllib.parse.urlencode(payload) if payload else ""
+    data = urllib.parse.urlencode(_normalize_params(payload)) if payload else ""
 
     cmd = [
         "curl",
         "-s",
+        "--max-time", "15",
         "-X",
         "POST",
         "-H",
