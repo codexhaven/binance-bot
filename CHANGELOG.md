@@ -33,3 +33,4 @@
 - [2026-12-25] dashboard_server.py: live Binance candle chart (60 candles, trade markers, last-price line, open-position/unrealized line) refreshed with the page
 - [2026-12-25] dashboard_server.py: persist UI selections (symbol/interval/mode/shorts/futures) in dashboard_state.json across refreshes/server restarts (autosaved on change); running-bot info restored from last_run after dashboard restart
 - [2026-12-25] dashboard_server.py: app-style tabbed views (no long scroll; hash-persisted tab, refresh pauses while typing) + manual trade ticket (paper/testnet BUY/SELL by USDT amount with tracked paper positions; mainnet manual orders intentionally not offered in browser)
+- [2026-12-25] dashboard_server.py: Account view — read-only real Binance balance (spot/futures) + USDT TRX deposit address via saved keys (signed calls only on button click, cached result; no order/deposit capability)
