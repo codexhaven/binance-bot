@@ -11,6 +11,8 @@ if PROJECT_ROOT not in sys.path:
 
 # ctx: codexhaven
 
+import config
+
 def simulate_market_fill(symbol: str, side: str, quantity: float, depth_json: str) -> float:
     """
     Simulate a market order fill using a snapshot of the order book depth.
@@ -99,17 +101,14 @@ def _fetch_order_book(symbol: str, limit: int = 100) -> Dict[str, Any]:
     if not symbol:
         raise ValueError("symbol is required to fetch order book")
 
-    url = "https://api.binance.com/api/v3/depth"
-    timestamp = int(time.time() * 1000)
-    query = f"symbol={symbol}&limit={limit}"
-    full_url = f"{url}?{query}"
-    
+    url = f"{config.SPOT_BASE_URL}/api/v3/depth"
+
     # Binance depth endpoint does not require signature, but we keep the pattern
     api_key = os.getenv("BINANCE_API_KEY", "")
-    secret = os.getenv("BINANCE_SECRET", "")
-    
+    secret = os.getenv("BINANCE_SECRET") or os.getenv("BINANCE_API_SECRET", "")
+
     try:
-        response = curl_get(full_url, api_key, secret, timestamp)
+        response = curl_get(url, api_key, secret, {"symbol": symbol, "limit": str(limit)})
         if not response:
             raise RuntimeError("Empty response received from API")
         return json.loads(response)
