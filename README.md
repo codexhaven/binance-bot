@@ -89,10 +89,12 @@ results accumulate. Manage it anytime with:
     python3 paper_account.py deposit 500     # add fake funds
     python3 paper_account.py reset           # back to the starting fake balance
 No API keys are needed to practice.
-Short side (paper): set `ALLOW_SHORT = True` in config.py and paper mode will also
-enter EMA20/EMA50 cross-down shorts (sell weakness/red momentum) with mirrored
-stop-loss/take-profit/trailing. Live spot trading refuses shorts (spot cannot
-short); live shorting requires futures routing on testnet first. The bot will:
+Short side: set `ALLOW_SHORT=1` (env or config.py) and the bot will also enter
+EMA20/EMA50 cross-down shorts (sell weakness/red momentum) with mirrored
+stop-loss/take-profit/trailing. Paper mode simulates them; live mode requires
+`USE_FUTURES=1` (spot refuses shorts at startup) and routes market orders to
+Binance USD-M Futures — rehearse with `BINANCE_TESTNET=1` and testnet keys first.
+The bot will:
 Fetch recent candle history via REST to seed indicators.
 Open a WebSocket to receive live candle closes.
 Maintain a rolling list of closing prices.
