@@ -105,6 +105,7 @@ def curl_get(
     # Add required timestamp
     query = _normalize_params(params)  # copy to avoid mutating caller data
     query["timestamp"] = str(timestamp)
+    query.setdefault("recvWindow", "60000")
 
     # Build query string for signature
     query_string = urllib.parse.urlencode(query)
@@ -162,7 +163,7 @@ def curl_post(
         timestamp = int(time.time() * 1000)
 
     # Add timestamp to query string for signature
-    query = {"timestamp": str(timestamp)}
+    query = {"timestamp": str(timestamp), "recvWindow": "60000"}
     query_string = urllib.parse.urlencode(query)
     signature = _sign(query_string, secret)
 
