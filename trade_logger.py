@@ -35,7 +35,12 @@ PROJECT_ROOT = os.path.abspath(os.path.dirname(__file__))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-DB_PATH = os.path.join(PROJECT_ROOT, "trades.db")
+try:
+    import config as _config
+    _cfg_db = _config.DB_PATH
+    DB_PATH = _cfg_db if os.path.isabs(_cfg_db) else os.path.join(PROJECT_ROOT, _cfg_db)
+except Exception:
+    DB_PATH = os.path.join(PROJECT_ROOT, "trades.db")
 
 
 def _connect() -> sqlite3.Connection:
@@ -98,9 +103,20 @@ def init_db() -> None:
         order_id TEXT NOT NULL
     );
     """
+    positions_sql = """
+    CREATE TABLE IF NOT EXISTS positions (
+        symbol TEXT PRIMARY KEY,
+        qty REAL NOT NULL,
+        entry_price REAL NOT NULL,
+        stop_loss REAL NOT NULL,
+        take_profit REAL NOT NULL,
+        opened_at INTEGER NOT NULL
+    );
+    """
     try:
         with _connect() as conn:
             conn.execute(create_sql)
+            conn.execute(positions_sql)
             conn.commit()
     except sqlite3.Error as exc:
         raise RuntimeError("Failed to initialise the trades database") from exc
