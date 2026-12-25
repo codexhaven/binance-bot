@@ -154,6 +154,7 @@ def backtest(symbol: str, interval: str, num_candles: int):
                     risk_pct=config.RISK_PER_TRADE,
                     step_size=config.STEP_SIZE,
                     min_notional=config.MIN_NOTIONAL,
+                    stop_loss_pct=config.STOP_LOSS_PCT,
                 )
                 if qty <= 0:
                     continue
