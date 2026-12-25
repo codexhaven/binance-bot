@@ -14,6 +14,7 @@ SYMBOL = "BTCUSDT"
 INTERVAL = "15m"
 
 RSI_OVERSOLD = 30              # Tuned 2026-12-25: 40 lost on every large backtest; 30 = fewer, less-bad trades (still negative expectancy, see below)
+ENTRY_CONFIRM_RSI_CROSS = True   # Adopted 2026-12-25: cut losses on 3/3 large backtests (vs same-candle RSI<30 entries)
 RSI_OVERBOUGHT = 78
 USE_MACD_CONFIRM = False
 
@@ -29,6 +30,9 @@ RISK_PER_TRADE = 0.02
 STOP_LOSS_PCT = 0.012
 TAKE_PROFIT_PCT = 0.020
 USE_TRAILING_STOP = True
+USE_BREAKEVEN_STOP = False    # If True, move SL to entry+fee once price is +BREAKEVEN_AT_PCT up; tested 2026-12-25
+BREAKEVEN_AT_PCT = 0.01
+ENTRY_REQUIRE_MACD_POS = False  # If True, RSI entries also require MACD histogram > 0; tested 2026-12-25
 TRAILING_STOP_PCT = 0.030      # Tuned 2026-12-25: 1.5% trail hurt on all datasets; 3.0% rarely binds
 
 # ============================================================
