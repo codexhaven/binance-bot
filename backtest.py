@@ -99,6 +99,7 @@ def backtest(symbol: str, interval: str, num_candles: int):
     sl_exits = 0
     tp_exits = 0
     skipped_by_trend = 0
+    prev_rsi = None
 
     for candle in candles:
         close_time = candle[6]
@@ -114,6 +115,15 @@ def backtest(symbol: str, interval: str, num_candles: int):
             rsi = calc_rsi(closes, period=14)
         except Exception:
             continue
+        prev_rsi_entry = prev_rsi
+        prev_rsi = rsi
+        macd_ok = True
+        if getattr(config, "ENTRY_REQUIRE_MACD_POS", False):
+            try:
+                _, _, _mh = calc_macd(closes, fast_period=12, slow_period=26, signal_period=9)
+                macd_ok = _mh > 0
+            except Exception:
+                macd_ok = False
 
         uptrend = True
         if config.USE_TREND_FILTER:
@@ -126,6 +136,10 @@ def backtest(symbol: str, interval: str, num_candles: int):
                 new_sl = highest_since_entry * (1 - config.TRAILING_STOP_PCT)
                 if new_sl > stop_loss:
                     stop_loss = new_sl
+            if getattr(config, "USE_BREAKEVEN_STOP", False) and highest_since_entry >= entry_price * (1 + config.BREAKEVEN_AT_PCT):
+                be_stop = entry_price * (1 + config.TRADING_FEE_PCT)
+                if be_stop > stop_loss:
+                    stop_loss = be_stop
             exit_price = None
             exit_reason = None
             if low_price <= stop_loss:
@@ -161,7 +175,8 @@ def backtest(symbol: str, interval: str, num_candles: int):
                 continue
 
         if not in_position and len(closes) >= config.MIN_CANDLES_FOR_SIGNAL:
-            if rsi < config.RSI_OVERSOLD:
+            entry_signal = (prev_rsi_entry is not None and prev_rsi_entry < config.RSI_OVERSOLD <= rsi) if getattr(config, "ENTRY_CONFIRM_RSI_CROSS", False) else (rsi < config.RSI_OVERSOLD)
+            if entry_signal and macd_ok:
                 if config.USE_TREND_FILTER and not uptrend:
                     skipped_by_trend += 1
                     continue
