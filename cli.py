@@ -453,6 +453,17 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                 continue
             
             # Check exits on EVERY heartbeat (not just candle close!)
+            if not position.in_position:
+                try:
+                    _conn = sqlite3.connect(TRADE_DB_PATH)
+                    _row = _conn.execute("SELECT qty, entry_price, stop_loss, take_profit FROM positions WHERE symbol=?", (symbol,)).fetchone()
+                    _conn.close()
+                except Exception:
+                    _row = None
+                if _row:
+                    position.open(float(_row[1]), float(_row[0]), side="LONG")
+                    position.stop_loss = float(_row[2]); position.take_profit = float(_row[3])
+                    print(f"\n[INFO] Adopted manual/external long position: {position.qty} {symbol} @ {position.entry_price:.2f} | SL: {position.stop_loss:.2f} | TP: {position.take_profit:.2f}")
             if position.in_position and live_price > 0:
                 position.update_trailing(live_price)
                 exit_reason = position.check_exit(live_price, 0)  # RSI=0, skip RSI exit
@@ -561,6 +572,19 @@ def run_bot(symbol: str, interval: str, mode: str, api_key: str, secret: str) ->
                         paper_account.set_balance(balance)
                 continue
         # ---- ENTRY LOGIC ----
+        if not position.in_position:
+            # Adopt manual/external positions placed via the dashboard while running
+            try:
+                _conn = sqlite3.connect(TRADE_DB_PATH)
+                _row = _conn.execute("SELECT qty, entry_price, stop_loss, take_profit FROM positions WHERE symbol=?", (symbol,)).fetchone()
+                _conn.close()
+            except Exception:
+                _row = None
+            if _row:
+                position.open(float(_row[1]), float(_row[0]), side="LONG")
+                position.stop_loss = float(_row[2]); position.take_profit = float(_row[3])
+                print(f"\n[INFO] Adopted manual/external long position: {position.qty} {symbol} @ {position.entry_price:.2f} | SL: {position.stop_loss:.2f} | TP: {position.take_profit:.2f}")
+                continue
         if not position.in_position:
             now_ts = int(time.time())
             if now_ts - last_trade_ts < config.COOLDOWN_SECONDS:
