@@ -535,19 +535,24 @@ def _manual_trade(symbol, side, amount, mode, use_futures):
 ACCOUNT_CACHE = {"html": "", "at": ""}
 
 
-def _fetch_account_html(use_futures):
+def _fetch_account_html(use_futures, testnet=False):
     """Read-only Binance account snapshot via saved API keys. Never places orders."""
     if not _keys_configured():
         return "<p class='neg'>No API keys saved — add them in Settings first.</p>"
     v = _env_values()
     key = v.get("BINANCE_API_KEY", "")
     sec = v.get("BINANCE_SECRET") or v.get("BINANCE_API_SECRET", "")
+    spot_base = "https://testnet.binance.vision" if testnet else "https://api.binance.com"
+    fut_base = "https://testnet.binancefuture.com" if testnet else "https://fapi.binance.com"
     try:
         if use_futures:
-            raw = curl_get(f"{config.FUTURES_BASE_URL}/fapi/v2/account", key, sec, {"recvWindow": "5000"})
+            raw = curl_get(f"{fut_base}/fapi/v2/account", key, sec, {"recvWindow": "60000"})
             data = json.loads(raw)
             if isinstance(data, dict) and data.get("code"):
-                return f"<p class='neg'>Binance error {data.get('code')}: {html.escape(str(data.get('msg', '')))}</p>"
+                err = f"<p class='neg'>Binance error {data.get('code')}: {html.escape(str(data.get('msg', '')))}</p>"
+                if data.get('code') == -1022:
+                    err += "<p class='note'>-1022: this secret does not match this key on this network. Re-copy the exact pair from Binance API Management (secret is shown only once - if lost, delete the key, create a new pair, and use testnet keys only with testnet selected).</p>"
+                return err
             lines = [f"Available: {data.get('availableBalance')} USDT",
                      f"Wallet: {data.get('totalWalletBalance')} USDT",
                      f"Unrealized PnL: {data.get('totalUnrealizedProfit')} USDT"]
@@ -558,10 +563,13 @@ def _fetch_account_html(use_futures):
             head = "Futures account (read-only):"
             addr = ""
         else:
-            raw = curl_get(f"{config.SPOT_BASE_URL}/api/v3/account", key, sec, {"recvWindow": "5000"})
+            raw = curl_get(f"{spot_base}/api/v3/account", key, sec, {"recvWindow": "60000"})
             data = json.loads(raw)
             if isinstance(data, dict) and data.get("code"):
-                return f"<p class='neg'>Binance error {data.get('code')}: {html.escape(str(data.get('msg', '')))}</p>"
+                err = f"<p class='neg'>Binance error {data.get('code')}: {html.escape(str(data.get('msg', '')))}</p>"
+                if data.get('code') == -1022:
+                    err += "<p class='note'>-1022: this secret does not match this key on this network. Re-copy the exact pair from Binance API Management (secret is shown only once - if lost, delete the key, create a new pair, and use testnet keys only with testnet selected).</p>"
+                return err
             lines = []
             for b in data.get("balances", []):
                 free = float(b.get("free") or 0); locked = float(b.get("locked") or 0)
@@ -572,7 +580,7 @@ def _fetch_account_html(use_futures):
             head = "Spot account balances (read-only):"
             addr = ""
             try:
-                araw = curl_get(f"{config.SPOT_BASE_URL}/sapi/v1/capital/deposit/address",
+                araw = curl_get(f"{spot_base}/sapi/v1/capital/deposit/address",
                                 key, sec, {"asset": "USDT", "network": "TRX"})
                 ad = json.loads(araw)
                 if isinstance(ad, dict):
@@ -765,6 +773,10 @@ def render_page() -> bytes:
             <option value="spot" selected>Spot account</option>
             <option value="futures">Futures account</option>
           </select>
+          <select name="network">
+            <option value="mainnet" selected>mainnet (real)</option>
+            <option value="testnet">testnet (fake funds)</option>
+          </select>
           <button type="submit" class="grey">Show real balance</button>
         </form>
         {account_at_html}
@@ -951,8 +963,14 @@ class Handler(BaseHTTPRequestHandler):
                     _amt = 0
                 FLASH = _manual_trade(one("symbol", "BTCUSDT").upper(), one("side", "BUY").upper(),
                                       _amt, one("mode", "paper"), one("use_futures") == "on")
+                if FLASH.startswith(("PAPER", "TESTNET")):
+                    try:
+                        with open(BOT_LOG, "a") as _lf:
+                            _lf.write(f"[{time.strftime('%H:%M:%S')}] [manual] {FLASH}\n")
+                    except OSError:
+                        pass
             elif path == "/control/account-balance":
-                ACCOUNT_CACHE["html"] = _fetch_account_html(one("account_type") == "futures")
+                ACCOUNT_CACHE["html"] = _fetch_account_html(one("account_type") == "futures", testnet=(one("network") == "testnet"))
                 ACCOUNT_CACHE["at"] = time.strftime("%H:%M:%S")
                 FLASH = f"real balance refreshed at {ACCOUNT_CACHE['at']} (read-only — no orders placed)"
             elif path == "/control/prefs":
